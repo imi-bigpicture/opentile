@@ -277,6 +277,34 @@ class TestSingleTileImages:
             assert image.photometric_interpretation == PHOTOMETRIC.RGB
             assert image.subsampling is None
 
+    @pytest.mark.parametrize("compression", [None, "lzw", "jpeg"])
+    def test_planar_separate_samples_are_served_interleaved(
+        self, tmp_path: Path, compression: Optional[str]
+    ):
+        # Arrange
+        path = write_page(
+            tmp_path / "planar.tif",
+            np.moveaxis(RGB, -1, 0),
+            planarconfig="separate",
+            compression=compression,
+            rowsperstrip=8,
+        )
+
+        with OpenTileFile(path) as file:
+            page = file.tiff.pages.first
+            image = StripedAssociatedImage(page, file)
+            # What was written, but for the loss of jpeg.
+            expected = np.moveaxis(page.asarray(), 0, -1)
+
+            # Act
+            decoded = image.get_decoded_tile((0, 0))
+            tile = image.get_tile((0, 0))
+
+            # Assert
+            assert np.array_equal(decoded, expected)
+            assert tile == expected.tobytes()
+            assert image.compression == COMPRESSION.NONE
+
     @pytest.mark.parametrize(
         "file_path",
         [

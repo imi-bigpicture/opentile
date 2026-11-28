@@ -119,4 +119,4 @@ class ArgosLabelImage(StripedTiffImage, AssociatedTiffImage):
     def get_decoded_tile(self, tile_position: tuple[int, int]) -> np.ndarray:
         if tile_position != (0, 0):
             raise ValueError("Non-tiled image, expected tile_position (0, 0)")
-        return self._page.asarray(squeeze=True)[:, self._crop_from :]
+        return self._decode_page()[:, self._crop_from :]

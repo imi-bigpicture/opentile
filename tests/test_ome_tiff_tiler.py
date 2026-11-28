@@ -337,6 +337,27 @@ class TestOmeTiffStripedTiler:
             assert tile == decoded.tobytes()
             assert list(level.get_all_tiles(raw=True)) == list(level.get_all_tiles())
 
+    def test_planar_separate_striped_level(self, tmp_path: Path) -> None:
+        # Arrange
+        path = tmp_path / "planar.ome.tiff"
+        data = (np.arange(40 * 48 * 3) % 251).astype(np.uint8).reshape(40, 48, 3)
+        tifffile.imwrite(
+            path,
+            np.moveaxis(data, -1, 0),
+            photometric="rgb",
+            planarconfig="separate",
+            compression="zlib",
+            rowsperstrip=16,
+            metadata={"axes": "SYX", **PIXEL_SIZE},
+        )
+
+        # Act
+        with OmeTiffTiler(path, tile_size=32) as tiler:
+            tile = tiler.get_level(0).get_decoded_tile((0, 0))
+
+        # Assert
+        assert np.array_equal(tile, data[:32, :32])
+
 
 @pytest.mark.unittest
 class TestOmeTiffAssociatedImages:

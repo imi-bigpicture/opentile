@@ -29,6 +29,7 @@ from numpy.typing import NDArray
 from tifffile import (
     COMPRESSION,
     PHOTOMETRIC,
+    PLANARCONFIG,
     TiffPage,
     TiffTags,
 )
@@ -254,6 +255,18 @@ class BaseTiffImage(TiffImage):
 
     def close(self) -> None:
         self._file.close()
+
+    @staticmethod
+    def _is_planar_separate(page: TiffPage) -> bool:
+        """True if each sample of the page is stored as a plane of its own."""
+        return page.planarconfig == PLANARCONFIG.SEPARATE and page.samplesperpixel > 1
+
+    def _decode_page(self) -> np.ndarray:
+        """Decode the whole page, with the samples as the last axis."""
+        image = self._page.asarray(squeeze=True)
+        if self._is_planar_separate(self._page):
+            return np.moveaxis(image, 0, -1)
+        return image
 
     def _read_frame(self, index: int) -> bytes:
         """Read frame bytes at index from file.
@@ -757,7 +770,7 @@ class DecodedTiledTiffImage(BaseTiffImage, metaclass=ABCMeta):
     @cached_property
     def _decoded_image(self) -> np.ndarray:
         """The whole page decoded once (tifffile reassembles the strips/tiles)."""
-        return self._page.asarray(squeeze=True)
+        return self._decode_page()
 
     def get_decoded_tile(self, tile_position: tuple[int, int]) -> np.ndarray:
         """Return the decoded tile at tile position, cropped from the decoded page and
@@ -1021,7 +1034,8 @@ class StripedTiffImage(BaseTiffImage):
     stored, with the jpeg tables of the page added to a jpeg that uses them. JPEG strips
     are concatenated into a single JPEG scan. Other pages of several strips or tiles are
     decoded and served as raw pixels: LZW strips, for example, can not be joined, as
-    each is an independently terminated stream.
+    each is an independently terminated stream, and neither can strips holding one
+    sample each.
     """
 
     def __init__(self, page: TiffPage, file: OpenTileFile):
@@ -1037,7 +1051,9 @@ class StripedTiffImage(BaseTiffImage):
         # True if the strips or tiles can not be joined into the tile, so are decoded.
         # Set before the base class init, where ArgosLabelImage reads a tile.
         self._must_decode = has_several_chunks and (
-            page.is_tiled or page.compression != COMPRESSION.JPEG
+            page.is_tiled
+            or page.compression != COMPRESSION.JPEG
+            or self._is_planar_separate(page)
         )
         add_rgb_colorspace_fix = (
             page.compression == COMPRESSION.JPEG and page.photometric == PHOTOMETRIC.RGB
@@ -1085,7 +1101,7 @@ class StripedTiffImage(BaseTiffImage):
     def get_decoded_tile(self, tile_position: tuple[int, int]) -> np.ndarray:
         if tile_position != (0, 0):
             raise ValueError("Non-tiled image, expected tile_position (0, 0)")
-        return self._page.asarray(squeeze=True)
+        return self._decode_page()
 
 
 class StripedThumbnailImage(StripedTiffImage, ThumbnailTiffImage):
@@ -1154,7 +1170,7 @@ class DecodedSingleFrameImage(BaseTiffImage, metaclass=ABCMeta):
     def get_decoded_tile(self, tile_position: tuple[int, int]) -> np.ndarray:
         if tile_position != (0, 0):
             raise ValueError("Non-tiled image, expected tile_position (0, 0)")
-        return self._page.asarray(squeeze=True)
+        return self._decode_page()
 
     def get_tile(self, tile_position: tuple[int, int]) -> bytes:
         return self.get_decoded_tile(tile_position).tobytes()
