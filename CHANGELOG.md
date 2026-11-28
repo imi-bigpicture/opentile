@@ -7,12 +7,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- Overview and thumbnail images of other compressions than JPEG, LZW or uncompressed are served instead of raising `NonSupportedCompressionError`.
+
 ### Fixed
 
 - Strip-stored OME-TIFF levels with a compression other than JPEG (e.g. LZW or DEFLATE) reported that compression although `get_tile()` serves raw pixels. They now report `COMPRESSION.NONE`.
+- `get_tile()` returned only the first strip of svs and Motic labels, and only the first strip or tile of OME-TIFF label, macro and thumbnail images stored as several. It now returns the whole image as one tile: JPEG strips are joined losslessly, and other images are returned as raw pixels, reported as `COMPRESSION.NONE`.
 - Associated images stored as several LZW strips (e.g. the Motic macro) were returned as joined strips, of which only the first could be decoded. They are now returned as raw pixels, reported as `COMPRESSION.NONE`.
 - `get_all_tiles(raw=True)` returned data that did not match the tiles for images that are not natively tiled, such as cropped Argos and Ndpi labels, re-tiled Ndpi levels (raising `IndexError` for single-frame ones) and decoded images, and tiles from the wrong position for Leica SCN labels. `raw` is now ignored for images that are not natively tiled.
 - Closing a tiler left a handle to the file open, so that on Windows the file could not be deleted.
+- Uncompressed overview and thumbnail images stored as several strips were returned with the byte order of the file. They are now decoded, so 16-bit big-endian pixels are returned in native byte order.
+- Overview and thumbnail images stored as a single JPEG strip with restart markers were returned corrupted. A single strip is no longer rewritten, only given the JPEG tables of the file if it uses them.
+- OME-TIFF label, macro and thumbnail images and svs and Motic labels stored as a single JPEG with separate JPEG tables were returned without the tables. They are now returned as a complete JPEG.
 
 ## [0.27.0] - 2026-11-19
 

@@ -14,7 +14,7 @@
 
 from hashlib import md5
 from pathlib import Path
-from typing import cast
+from typing import Any, cast
 
 import numpy as np
 import pytest
@@ -27,6 +27,13 @@ from opentile.formats.ome.ome_tiff_image import OmeTiffStripedImage
 from opentile.geometry import Size, SizeMm
 from opentile.tiff_image import LevelTiffImage
 from tests.filepaths import ome_tiff_file_path
+
+PIXEL_SIZE = {
+    "PhysicalSizeX": 0.5,
+    "PhysicalSizeXUnit": "µm",
+    "PhysicalSizeY": 0.5,
+    "PhysicalSizeYUnit": "µm",
+}
 
 
 @pytest.fixture()
@@ -329,3 +336,43 @@ class TestOmeTiffStripedTiler:
             assert level.compression == COMPRESSION.NONE
             assert tile == decoded.tobytes()
             assert list(level.get_all_tiles(raw=True)) == list(level.get_all_tiles())
+
+
+@pytest.mark.unittest
+class TestOmeTiffAssociatedImages:
+    @pytest.mark.parametrize("name", ["label", "thumbnail"])
+    @pytest.mark.parametrize(
+        "layout", [{"rowsperstrip": 8}, {"tile": (32, 32)}], ids=["strips", "tiles"]
+    )
+    def test_image_stored_in_several_chunks_is_served_whole(
+        self, tmp_path: Path, name: str, layout: dict[str, Any]
+    ) -> None:
+        # Arrange
+        path = tmp_path / "associated.ome.tiff"
+        data = (np.arange(64 * 48 * 3) % 251).astype(np.uint8).reshape(48, 64, 3)
+        with tifffile.TiffWriter(path, ome=True) as writer:
+            writer.write(
+                data,
+                photometric="rgb",
+                tile=(32, 32),
+                metadata={"axes": "YXS", "Name": "main", **PIXEL_SIZE},
+            )
+            writer.write(
+                data,
+                photometric="rgb",
+                compression="zlib",
+                metadata={"axes": "YXS", "Name": name, **PIXEL_SIZE},
+                **layout,
+            )
+
+        with OmeTiffTiler(path) as tiler:
+            images = tiler.labels if name == "label" else tiler.thumbnails
+            image = images[0]
+
+            # Act
+            tile = image.get_tile((0, 0))
+
+            # Assert
+            assert image.tiled_size == Size(1, 1)
+            assert image.compression == COMPRESSION.NONE
+            assert tile == data.tobytes()

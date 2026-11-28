@@ -14,16 +14,34 @@
 
 """Images served as one tile covering the whole image, and what that tile holds."""
 
+from io import BytesIO
 from pathlib import Path
-from typing import Any
+from typing import Any, Optional
 
 import numpy as np
 import pytest
 import tifffile
-from tifffile import COMPRESSION
+from imagecodecs import jpeg_decode
+from PIL import Image
+from tifffile import COMPRESSION, PHOTOMETRIC
 
+from opentile import OpenTile
 from opentile.file import OpenTileFile
 from opentile.tiff_image_bases import BaseTiffImage, StripedAssociatedImage
+from tests.filepaths import (
+    argos_file_path,
+    huron_file_path,
+    leica_scn_file_path,
+    mikroscan_file_path,
+    motic_file_path,
+    ndpi_file_path,
+    ndpi_jpegxr_file_path,
+    philips_file_path,
+    qptiff_file_path,
+    qptiff_fluorescence_file_path,
+    svs_file_path,
+    ventana_file_path,
+)
 
 RGB = (np.arange(64 * 48 * 3) % 251).astype(np.uint8).reshape(48, 64, 3)
 
@@ -33,17 +51,54 @@ def write_page(path: Path, data: np.ndarray = RGB, **options: Any) -> Path:
     return path
 
 
+def encode_jpeg_with_restart_markers(data: np.ndarray) -> bytes:
+    buffer = BytesIO()
+    Image.fromarray(data).save(buffer, "JPEG", quality=95, restart_marker_blocks=2)
+    return buffer.getvalue()
+
+
+def split_jpeg_tables(jpeg: bytes) -> tuple[bytes, bytes]:
+    """Split a jpeg into its tables and the abbreviated jpeg that uses them."""
+    start_of_image, end_of_image = jpeg[:2], jpeg[-2:]
+    tables, frame = bytearray(start_of_image), bytearray(start_of_image)
+    position = 2
+    # Up to the start of scan, after which the rest is the scan.
+    while jpeg[position + 1] != 0xDA:
+        length = int.from_bytes(jpeg[position + 2 : position + 4], "big")
+        segment = jpeg[position : position + 2 + length]
+        # Quantization and huffman tables.
+        (tables if segment[1] in (0xDB, 0xC4) else frame).extend(segment)
+        position += len(segment)
+    return bytes(tables) + end_of_image, bytes(frame) + jpeg[position:]
+
+
+def write_jpeg_strip_page(
+    path: Path, strip: bytes, tables: Optional[bytes] = None
+) -> Path:
+    """Write an RGB sized page holding the already encoded jpeg as its only strip."""
+    extra_tags = [] if tables is None else [(347, 7, len(tables), tables, True)]
+    with tifffile.TiffWriter(path) as writer:
+        writer.write(
+            iter([strip]),
+            shape=RGB.shape,
+            dtype=RGB.dtype,
+            photometric="ycbcr",
+            subsampling=(2, 2),
+            compression="jpeg",
+            rowsperstrip=RGB.shape[0],
+            extratags=extra_tags,
+        )
+    return path
+
+
 @pytest.mark.unittest
 class TestSingleTileImages:
-    @pytest.mark.parametrize("image_type", [StripedAssociatedImage])
-    def test_several_lzw_strips_are_served_decoded(
-        self, tmp_path: Path, image_type: type[BaseTiffImage]
-    ):
+    def test_several_lzw_strips_are_served_decoded(self, tmp_path: Path):
         # Arrange
         path = write_page(tmp_path / "lzw.tif", compression="lzw", rowsperstrip=8)
 
         with OpenTileFile(path) as file:
-            image = image_type(file.tiff.pages.first, file)
+            image = StripedAssociatedImage(file.tiff.pages.first, file)
 
             # Act
             tile = image.get_tile((0, 0))
@@ -53,21 +108,213 @@ class TestSingleTileImages:
             assert tile == RGB.tobytes()
             assert list(image.get_all_tiles(raw=True)) == [tile]
 
-    @pytest.mark.parametrize("image_type", [StripedAssociatedImage])
-    def test_single_lzw_strip_is_served_as_stored(
-        self, tmp_path: Path, image_type: type[BaseTiffImage]
+    @pytest.mark.parametrize(
+        ["compression", "expected_compression"],
+        [("lzw", COMPRESSION.LZW), ("zlib", COMPRESSION.ADOBE_DEFLATE)],
+    )
+    def test_single_strip_is_served_as_stored(
+        self, tmp_path: Path, compression: str, expected_compression: COMPRESSION
     ):
         # Arrange
-        path = write_page(tmp_path / "lzw.tif", compression="lzw", rowsperstrip=48)
+        path = write_page(
+            tmp_path / "strip.tif", compression=compression, rowsperstrip=48
+        )
 
         with OpenTileFile(path) as file:
             page = file.tiff.pages.first
-            image = image_type(page, file)
+            image = StripedAssociatedImage(page, file)
             stored = file.read(page.dataoffsets[0], page.databytecounts[0])
 
             # Act
             tile = image.get_tile((0, 0))
 
             # Assert
-            assert image.compression == COMPRESSION.LZW
+            assert image.compression == expected_compression
             assert tile == stored
+
+    def test_several_uncompressed_big_endian_strips_are_served_in_native_order(
+        self, tmp_path: Path
+    ):
+        # Arrange
+        data = (np.arange(64 * 48) * 7).astype(np.uint16).reshape(48, 64)
+        path = write_page(
+            tmp_path / "big_endian.tif",
+            data,
+            photometric="minisblack",
+            byteorder=">",
+            rowsperstrip=8,
+        )
+
+        with OpenTileFile(path) as file:
+            image = StripedAssociatedImage(file.tiff.pages.first, file)
+
+            # Act
+            tile = image.get_tile((0, 0))
+
+            # Assert
+            assert image.compression == COMPRESSION.NONE
+            assert tile == data.tobytes()
+
+    @pytest.mark.parametrize("compression", [None, "zlib"])
+    def test_several_tiles_are_served_decoded_as_one_tile(
+        self, tmp_path: Path, compression: Optional[str]
+    ):
+        # Arrange
+        data = np.tile(RGB, (2, 1, 1))
+        path = write_page(
+            tmp_path / "tiled.tif", data, compression=compression, tile=(32, 32)
+        )
+
+        with OpenTileFile(path) as file:
+            image = StripedAssociatedImage(file.tiff.pages.first, file)
+
+            # Act
+            tile = image.get_tile((0, 0))
+
+            # Assert
+            assert image.compression == COMPRESSION.NONE
+            assert image.tiled_size.to_tuple() == (1, 1)
+            assert image.tile_size == image.image_size
+            assert tile == data.tobytes()
+
+    def test_single_tile_larger_than_image_is_served_as_stored(self, tmp_path: Path):
+        # Arrange
+        path = write_page(tmp_path / "tiled.tif", compression="zlib", tile=(64, 64))
+
+        with OpenTileFile(path) as file:
+            page = file.tiff.pages.first
+            image = StripedAssociatedImage(page, file)
+            stored = file.read(page.dataoffsets[0], page.databytecounts[0])
+
+            # Act
+            tile = image.get_tile((0, 0))
+
+            # Assert
+            assert tile == stored
+            assert image.tile_size.to_tuple() == (64, 64)
+            assert image.compression == COMPRESSION.ADOBE_DEFLATE
+
+    def test_single_jpeg_strip_with_restart_markers_is_served_as_stored(
+        self, tmp_path: Path
+    ):
+        # Arrange
+        stored = encode_jpeg_with_restart_markers(RGB)
+        assert b"\xff\xd0" in stored
+        path = write_jpeg_strip_page(tmp_path / "jpeg.tif", stored)
+
+        with OpenTileFile(path) as file:
+            image = StripedAssociatedImage(file.tiff.pages.first, file)
+
+            # Act
+            tile = image.get_tile((0, 0))
+
+            # Assert
+            assert image.compression == COMPRESSION.JPEG
+            assert tile == stored
+
+    def test_single_jpeg_strip_is_served_with_the_tables_of_the_page(
+        self, tmp_path: Path
+    ):
+        # Arrange
+        jpeg = encode_jpeg_with_restart_markers(RGB)
+        tables, strip = split_jpeg_tables(jpeg)
+        path = write_jpeg_strip_page(tmp_path / "jpeg.tif", strip, tables)
+
+        with OpenTileFile(path) as file:
+            page = file.tiff.pages.first
+            assert page.jpegtables == tables
+            image = StripedAssociatedImage(page, file)
+
+            # Act
+            tile = image.get_tile((0, 0))
+
+            # Assert
+            assert np.array_equal(jpeg_decode(tile), jpeg_decode(jpeg))
+
+    def test_several_jpeg_strips_are_joined_into_one_jpeg(self, tmp_path: Path):
+        # Arrange: strips of a whole number of mcus, as the tiff standard requires
+        colour = np.full_like(RGB, (200, 50, 100))
+        path = write_page(
+            tmp_path / "jpeg.tif", colour, compression="jpeg", rowsperstrip=16
+        )
+
+        with OpenTileFile(path) as file:
+            page = file.tiff.pages.first
+            assert len(page.dataoffsets) > 1
+            image = StripedAssociatedImage(page, file)
+
+            # Act
+            tile = image.get_tile((0, 0))
+
+            # Assert: one jpeg of the whole image
+            error = np.abs(jpeg_decode(tile).astype(int) - colour)
+            assert error.max() < 4
+            assert image.compression == COMPRESSION.JPEG
+            assert image.tiled_size.to_tuple() == (1, 1)
+            assert list(image.get_all_tiles(raw=True)) == [tile]
+
+    def test_several_jpeg_tiles_decoded_from_ycbcr_are_reported_as_rgb(
+        self, tmp_path: Path
+    ):
+        # Arrange: rgb data written as jpeg is stored as subsampled ycbcr
+        colour = np.full_like(np.tile(RGB, (2, 1, 1)), (200, 50, 100))
+        path = write_page(
+            tmp_path / "jpeg.tif", colour, compression="jpeg", tile=(32, 32)
+        )
+
+        with OpenTileFile(path) as file:
+            page = file.tiff.pages.first
+            assert page.photometric == PHOTOMETRIC.YCBCR
+            image = StripedAssociatedImage(page, file)
+
+            # Act
+            tile = np.frombuffer(image.get_tile((0, 0)), np.uint8)
+
+            # Assert: the pixels are rgb, close to what was written
+            error = np.abs(tile.reshape(colour.shape).astype(int) - colour)
+            assert error.max() < 4
+            assert image.compression == COMPRESSION.NONE
+            assert image.photometric_interpretation == PHOTOMETRIC.RGB
+            assert image.subsampling is None
+
+    @pytest.mark.parametrize(
+        "file_path",
+        [
+            svs_file_path,
+            motic_file_path,
+            ndpi_file_path,
+            ndpi_jpegxr_file_path,
+            philips_file_path,
+            ventana_file_path,
+            huron_file_path,
+            leica_scn_file_path,
+            mikroscan_file_path,
+            qptiff_file_path,
+            qptiff_fluorescence_file_path,
+            argos_file_path,
+        ],
+    )
+    def test_tile_of_associated_image_is_what_compression_says(self, file_path: Path):
+        # Arrange
+        if not file_path.exists():
+            pytest.skip(f"{file_path} test file not found, skipping")
+        with OpenTile.open(file_path) as tiler:
+            images = [*tiler.labels, *tiler.overviews, *tiler.thumbnails]
+            assert images
+
+            for image in images:
+                assert isinstance(image, BaseTiffImage)
+
+                # Act
+                tile = image.get_tile((0, 0))
+
+                # Assert
+                if image.compression == COMPRESSION.NONE:
+                    assert tile == image.get_decoded_tile((0, 0)).tobytes(), image
+                # Only jpeg strips can be joined into a compressed tile.
+                if (
+                    image.tiled_size.area == 1
+                    and len(image._page.dataoffsets) > 1
+                    and image.compression != COMPRESSION.JPEG
+                ):
+                    assert image.compression == COMPRESSION.NONE, image

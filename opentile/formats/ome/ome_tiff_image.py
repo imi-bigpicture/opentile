@@ -16,7 +16,6 @@
 
 from typing import Optional
 
-import numpy as np
 from tifffile import COMPRESSION, TiffPage
 
 from opentile.file import OpenTileFile
@@ -24,13 +23,13 @@ from opentile.formats.ndpi.ndpi_tiler import NdpiOneFrameImage
 from opentile.geometry import Size, SizeMm
 from opentile.tiff_image import AssociatedTiffImage, LevelTiffImage, ThumbnailTiffImage
 from opentile.tiff_image_bases import (
-    BaseTiffImage,
     DecodedTiledTiffImage,
     NativeTiledTiffImage,
+    StripedTiffImage,
 )
 
 
-class OmeTiffImage(BaseTiffImage):
+class OmeTiffImage(StripedTiffImage):
     def __init__(
         self,
         page: TiffPage,
@@ -40,20 +39,6 @@ class OmeTiffImage(BaseTiffImage):
         super().__init__(page, file)
         self._base_mpp = base_mpp
         self._mpp = base_mpp
-
-    @property
-    def supported_compressions(self) -> Optional[list[COMPRESSION]]:
-        return None
-
-    def get_tile(self, tile_position: tuple[int, int]) -> bytes:
-        if tile_position != (0, 0):
-            raise ValueError("Non-tiled image, expected tile_position (0, 0)")
-        return self._read_frame(0)
-
-    def get_decoded_tile(self, tile_position: tuple[int, int]) -> np.ndarray:
-        if tile_position != (0, 0):
-            raise ValueError("Non-tiled image, expected tile_position (0, 0)")
-        return self._page.asarray(squeeze=True)
 
 
 class OmeTiffAssociatedImage(OmeTiffImage, AssociatedTiffImage):

@@ -663,7 +663,7 @@ class TestVentanaTiffTiler:
 
         # Assert - the single tiled JPEG overview is served whole
         assert overview.image_size == Size(1008, 3008)
-        assert md5(tile).hexdigest() == "46507b641b9f47a7725baefc1377275e"
+        assert md5(tile).hexdigest() == "17969e0904979ed6526044bb4b9d89ee"
 
 
 @pytest.fixture()
@@ -970,4 +970,4 @@ class TestVentana2TiffTiler:
 
         # Assert
         assert overview.image_size == Size(1008, 3008)
-        assert md5(tile).hexdigest() == "4a2a7a4e9878c2768af0ce978f39acfd"
+        assert md5(tile).hexdigest() == "5993f2e873ed2eb2d9c94bdf4b021231"

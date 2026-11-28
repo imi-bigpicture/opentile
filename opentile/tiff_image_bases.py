@@ -123,6 +123,17 @@ class BaseTiffImage(TiffImage):
         return COMPRESSION(self._page.compression)
 
     @property
+    def _decodes_ycbcr_jpeg(self) -> bool:
+        """True if the served pixels are decoded from YCbCr jpeg. Decoding converts
+        them to RGB without subsampling, so the tags of the page do not describe
+        them."""
+        return (
+            self.compression == COMPRESSION.NONE
+            and self._page.compression == COMPRESSION.JPEG
+            and self._page.photometric == PHOTOMETRIC.YCBCR
+        )
+
+    @property
     def encoded_info(self) -> Optional[Union[JpegInfo, Jpeg2000Info]]:
         return self._encoded_info
 
@@ -156,6 +167,8 @@ class BaseTiffImage(TiffImage):
                 return PHOTOMETRIC.YCBCR
             if self.compression == COMPRESSION.APERIO_JP2000_YCBC:
                 return PHOTOMETRIC.YCBCR
+        if self._decodes_ycbcr_jpeg:
+            return PHOTOMETRIC.RGB
         return PHOTOMETRIC(self._page.photometric)
 
     @property
@@ -163,6 +176,8 @@ class BaseTiffImage(TiffImage):
         info = self.encoded_info
         if info is not None:
             return info.subsampling
+        if self._decodes_ycbcr_jpeg:
+            return None
         return self._page.subsampling
 
     @property
@@ -999,12 +1014,14 @@ class SparseTiledLevelImage(NativeTiledTiffImage, LevelTiffImage):
 
 
 class StripedTiffImage(BaseTiffImage):
-    """Non-tiled image stored as horizontal strips (e.g. thumbnail/overview images).
+    """Image served as one tile, usually stored as horizontal strips (e.g. label,
+    overview and thumbnail images).
 
-    `get_tile((0, 0))` returns the whole image: JPEG strips are concatenated into a
-    single JPEG scan and uncompressed strips are joined. A single LZW strip is served as
-    stored. Several LZW strips can not be joined, as each is an independently terminated
-    stream, so they are decoded and served as raw pixels.
+    `get_tile((0, 0))` returns the whole image. A single strip or tile is served as
+    stored, with the jpeg tables of the page added to a jpeg that uses them. JPEG strips
+    are concatenated into a single JPEG scan. Other pages of several strips or tiles are
+    decoded and served as raw pixels: LZW strips, for example, can not be joined, as
+    each is an independently terminated stream.
     """
 
     def __init__(self, page: TiffPage, file: OpenTileFile):
@@ -1016,24 +1033,28 @@ class StripedTiffImage(BaseTiffImage):
         file: OpenTileFile
             File to read data from.
         """
-        # True if the strips can not be joined into the tile, so are decoded. Set
-        # before the base class init, where ArgosLabelImage reads a tile.
-        self._must_decode = len(page.dataoffsets) > 1 and page.compression not in (
-            COMPRESSION.JPEG,
-            COMPRESSION.NONE,
+        has_several_chunks = len(page.dataoffsets) > 1
+        # True if the strips or tiles can not be joined into the tile, so are decoded.
+        # Set before the base class init, where ArgosLabelImage reads a tile.
+        self._must_decode = has_several_chunks and (
+            page.is_tiled or page.compression != COMPRESSION.JPEG
         )
         add_rgb_colorspace_fix = (
             page.compression == COMPRESSION.JPEG and page.photometric == PHOTOMETRIC.RGB
         )
-        super().__init__(page, file, add_rgb_colorspace_fix)
+        # A single stored tile may be larger than the image, and is served as stored.
+        # Several tiles are served as one tile the size of the image.
+        tile_size = None
+        if has_several_chunks and page.is_tiled:
+            tile_size = Size(page.imagewidth, page.imagelength)
+        super().__init__(page, file, add_rgb_colorspace_fix, tile_size)
 
     def __repr__(self) -> str:
-        return f"{type(self).__name__}({self._page}, {self._file}"
+        return f"{type(self).__name__}({self._page}, {self._file})"
 
     @property
     def supported_compressions(self) -> Optional[list[COMPRESSION]]:
-        """The compressions of strips that `get_tile()` can serve."""
-        return [COMPRESSION.JPEG, COMPRESSION.NONE, COMPRESSION.LZW]
+        return None
 
     @property
     def compression(self) -> COMPRESSION:
@@ -1046,13 +1067,20 @@ class StripedTiffImage(BaseTiffImage):
             raise ValueError("Non-tiled image, expected tile_position (0, 0)")
         if self._must_decode:
             return self.get_decoded_tile(tile_position).tobytes()
-        indices = range(len(self._page.dataoffsets))
-        frames = self._read_frames(indices)
-        if self.compression != COMPRESSION.JPEG:
-            return b"".join(frames)
-        return Jpeg.concatenate_scans(
-            iter(frames), self._page.jpegtables, self._add_rgb_colorspace_fix
+        tables = self._page.jpegtables
+        if len(self._page.dataoffsets) > 1:
+            # Only jpeg strips are not decoded.
+            frames = self._read_frames(range(len(self._page.dataoffsets)))
+            return Jpeg.concatenate_scans(
+                iter(frames), tables, self._add_rgb_colorspace_fix
+            )
+        frame = self._read_frame(0)
+        if self.compression != COMPRESSION.JPEG or tables is None:
+            return frame
+        prefix, scan_offset = Jpeg.calculate_prefix_and_scan_offset(
+            frame, tables, self._add_rgb_colorspace_fix
         )
+        return Jpeg.add_jpeg_prefix(prefix, scan_offset, frame)
 
     def get_decoded_tile(self, tile_position: tuple[int, int]) -> np.ndarray:
         if tile_position != (0, 0):
@@ -1170,37 +1198,3 @@ class DecodedThumbnailImage(DecodedSingleFrameImage, ThumbnailTiffImage):
     @property
     def pixel_spacing(self) -> SizeMm:
         return self._mpp / 1000
-
-
-class NativeSingleFrameImage(BaseTiffImage, metaclass=ABCMeta):
-    """Meta class for a page stored as a single frame, served as one tile.
-
-    The stored frame is passed through untouched, whatever its compression (e.g. an lzw
-    label), the single-frame counterpart of `NativeTiledTiffImage`. Contrast
-    `DecodedSingleFrameImage`, which decodes the page instead of passing it through.
-    """
-
-    @property
-    def supported_compressions(self) -> Optional[list[COMPRESSION]]:
-        return None
-
-    def get_tile(self, tile_position: tuple[int, int]) -> bytes:
-        if tile_position != (0, 0):
-            raise ValueError("Non-tiled image, expected tile_position (0, 0)")
-        return self._read_frame(0)
-
-    def get_decoded_tile(self, tile_position: tuple[int, int]) -> np.ndarray:
-        if tile_position != (0, 0):
-            raise ValueError("Non-tiled image, expected tile_position (0, 0)")
-        return self._page.asarray(squeeze=True)
-
-
-class SingleFrameAssociatedImage(NativeSingleFrameImage, AssociatedTiffImage):
-    """Associated image stored as a single frame, served as one tile.
-
-    Used by formats whose label is written as one frame rather than as strips.
-    """
-
-    @property
-    def pixel_spacing(self) -> Optional[SizeMm]:
-        return None

@@ -28,7 +28,6 @@ from opentile.tiff_format import TiffFormat
 from opentile.tiff_image import AssociatedTiffImage, LevelTiffImage, ThumbnailTiffImage
 from opentile.tiff_image_bases import (
     NativeTiledLevelImage,
-    SingleFrameAssociatedImage,
     StripedAssociatedImage,
     StripedThumbnailImage,
 )
@@ -79,7 +78,7 @@ class MoticTiffTiler(Tiler):
 
     def _create_label(self, page: int = 0) -> AssociatedTiffImage:
         assert self._label_series_index is not None
-        return SingleFrameAssociatedImage(
+        return StripedAssociatedImage(
             self._get_tiff_page(self._label_series_index, 0, page),
             self._file,
         )
