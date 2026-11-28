@@ -435,6 +435,10 @@ class NdpiOneFrameImage(NdpiTiledImage):
         """
         return ((self.frame_size) // self.tile_size + 1) * self.tile_size
 
+    def _read_whole_frame(self) -> bytes:
+        """Return the jpeg frame holding the whole image."""
+        return self._read_frame(0)
+
     def _read_job_frames(
         self, frame_jobs: Sequence[NdpiFrameJob]
     ) -> Iterator[tuple[NdpiFrameJob, bytes]]:
@@ -462,7 +466,7 @@ class NdpiOneFrameImage(NdpiTiledImage):
         """
         if position != Point(0, 0):
             raise ValueError("Frame position not (0, 0) for one frame level.")
-        frame = self._read_frame(0)
+        frame = self._read_whole_frame()
         if (
             self.image_size.width % self.mcu.width != 0
             or self.image_size.height % self.mcu.height != 0
