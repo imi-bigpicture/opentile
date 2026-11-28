@@ -1032,10 +1032,10 @@ class StripedTiffImage(BaseTiffImage):
 
     `get_tile((0, 0))` returns the whole image. A single strip or tile is served as
     stored, with the jpeg tables of the page added to a jpeg that uses them. JPEG strips
-    are concatenated into a single JPEG scan. Other pages of several strips or tiles are
-    decoded and served as raw pixels: LZW strips, for example, can not be joined, as
-    each is an independently terminated stream, and neither can strips holding one
-    sample each.
+    are concatenated into a single JPEG, without loss. Other pages of several strips
+    or tiles are decoded and served as raw pixels: LZW strips, for example, can not
+    be joined, as each is an independently terminated stream, and neither can strips
+    holding one sample each.
     """
 
     def __init__(self, page: TiffPage, file: OpenTileFile):
@@ -1083,20 +1083,12 @@ class StripedTiffImage(BaseTiffImage):
             raise ValueError("Non-tiled image, expected tile_position (0, 0)")
         if self._must_decode:
             return self.get_decoded_tile(tile_position).tobytes()
-        tables = self._page.jpegtables
-        if len(self._page.dataoffsets) > 1:
-            # Only jpeg strips are not decoded.
-            frames = self._read_frames(range(len(self._page.dataoffsets)))
-            return Jpeg.concatenate_scans(
-                iter(frames), tables, self._add_rgb_colorspace_fix
-            )
-        frame = self._read_frame(0)
-        if self.compression != COMPRESSION.JPEG or tables is None:
-            return frame
-        prefix, scan_offset = Jpeg.calculate_prefix_and_scan_offset(
-            frame, tables, self._add_rgb_colorspace_fix
+        if self.compression != COMPRESSION.JPEG:
+            return self._read_frame(0)
+        frames = self._read_frames(range(len(self._page.dataoffsets)))
+        return Jpeg.concatenate_scans(
+            iter(frames), self._page.jpegtables, self._add_rgb_colorspace_fix
         )
-        return Jpeg.add_jpeg_prefix(prefix, scan_offset, frame)
 
     def get_decoded_tile(self, tile_position: tuple[int, int]) -> np.ndarray:
         if tile_position != (0, 0):

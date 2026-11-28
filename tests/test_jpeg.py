@@ -26,7 +26,7 @@ from PIL import Image
 from tifffile import TiffFile, TiffPage
 
 from opentile.geometry import Size
-from opentile.jpeg import Jpeg, JpegProcess
+from opentile.jpeg import Jpeg, JpegConcatenateError, JpegProcess
 from opentile.jpeg.jpeg import JpegTagNotFound
 
 test_data_dir = os.environ.get("OPENTILE_TESTDIR", "tests/testdata")
@@ -188,6 +188,30 @@ class TestJpeg:
 
         # Assert
         assert np.array_equal(jpeg_decode(frame), expected)
+
+    @pytest.mark.parametrize(
+        ["heights", "qualities"],
+        [
+            # Quantization tables of their own.
+            ((16, 16), (95, 50)),
+            # A scan ends within a mcu.
+            ((12, 12), (95, 95)),
+            # A scan before the last is shorter than the first.
+            ((16, 8, 16), (95, 95, 95)),
+        ],
+    )
+    def test_concatenate_scans_that_can_not_be_joined_raises(
+        self, heights: tuple[int, ...], qualities: tuple[int, ...]
+    ):
+        # Arrange
+        scans = [
+            bytes(jpeg_encode(np.zeros((height, 32, 3), np.uint8), level=quality))
+            for height, quality in zip(heights, qualities)
+        ]
+
+        # Act, Assert
+        with pytest.raises(JpegConcatenateError):
+            Jpeg.concatenate_scans(iter(scans), None)
 
     @pytest.mark.parametrize(
         ["luminance", "expected_value"], [(0.0, 0), (0.5, 128), (1.0, 255)]

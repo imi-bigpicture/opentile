@@ -22,6 +22,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Uncompressed overview and thumbnail images stored as several strips were returned with the byte order of the file. They are now decoded, so 16-bit big-endian pixels are returned in native byte order.
 - Overview and thumbnail images stored as a single JPEG strip with restart markers were returned corrupted. A single strip is no longer rewritten, only given the JPEG tables of the file if it uses them.
 - OME-TIFF label, macro and thumbnail images and svs and Motic labels stored as a single JPEG with separate JPEG tables were returned without the tables. They are now returned as a complete JPEG.
+- Images stored as several JPEG strips with huffman tables of their own, such as the coarsest level of some QPTIFF files, or with restart markers, were returned corrupted. They are now joined correctly, and strips that can not be joined without loss raise `JpegConcatenateError`.
 
 ## [0.27.0] - 2026-11-19
 

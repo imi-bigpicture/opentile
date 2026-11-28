@@ -253,6 +253,49 @@ class TestSingleTileImages:
             assert image.tiled_size.to_tuple() == (1, 1)
             assert list(image.get_all_tiles(raw=True)) == [tile]
 
+    @pytest.mark.parametrize(
+        "options",
+        [
+            # Huffman tables optimized for each strip.
+            {"optimize": True},
+            {"restart_marker_blocks": 2},
+        ],
+    )
+    def test_jpeg_strips_with_own_scan_layout_are_joined(
+        self, tmp_path: Path, options: dict[str, Any]
+    ):
+        # Arrange
+        noise = np.random.default_rng(0).integers(0, 256, RGB.shape, np.uint8)
+        noise[16:] //= 8
+        strips = []
+        for top in range(0, noise.shape[0], 16):
+            buffer = BytesIO()
+            Image.fromarray(noise[top : top + 16]).save(
+                buffer, "JPEG", subsampling=0, **options
+            )
+            strips.append(buffer.getvalue())
+        path = tmp_path / "strips.tif"
+        with tifffile.TiffWriter(path) as writer:
+            writer.write(
+                iter(strips),
+                shape=noise.shape,
+                dtype=noise.dtype,
+                photometric="ycbcr",
+                subsampling=(1, 1),
+                compression="jpeg",
+                rowsperstrip=16,
+            )
+        expected = np.concatenate([jpeg_decode(strip) for strip in strips])
+
+        with OpenTileFile(path) as file:
+            image = StripedAssociatedImage(file.tiff.pages.first, file)
+
+            # Act
+            tile = image.get_tile((0, 0))
+
+            # Assert
+            assert np.array_equal(jpeg_decode(tile), expected)
+
     def test_several_jpeg_tiles_decoded_from_ycbcr_are_reported_as_rgb(
         self, tmp_path: Path
     ):
