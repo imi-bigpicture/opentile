@@ -16,12 +16,11 @@
 
 from typing import Optional
 
-from tifffile import COMPRESSION, PHOTOMETRIC, TiffPage
+from tifffile import COMPRESSION, TiffPage
 
 from opentile.file import OpenTileFile
-from opentile.formats.ndpi.ndpi_tiler import NdpiOneFrameImage
+from opentile.frame_cropped_image import OneFrameImage
 from opentile.geometry import Size, SizeMm
-from opentile.jpeg import Jpeg
 from opentile.tiff_image import AssociatedTiffImage, LevelTiffImage, ThumbnailTiffImage
 from opentile.tiff_image_bases import (
     DecodedTiledTiffImage,
@@ -89,13 +88,9 @@ class OmeTiffThumbnailImage(OmeTiffImage, ThumbnailTiffImage):
         return self._scale
 
 
-class OmeTiffOneFrameImage(NdpiOneFrameImage, LevelTiffImage):
-    """Some ome tiff files have levels that are not tiled, similar to ndpi.
-    Not sure if this is something worth supporting yet, and if so should either
-    refactor the ndpi-classes to separate out the ndpi-specific metadata
-    processing or make a new metadata processing class.
-
-    The level is a single jpeg, or jpeg strips that are concatenated into one."""
+class OmeTiffOneFrameImage(OneFrameImage):
+    """Some ome tiff files have levels that are not tiled, but stored as a jpeg, in
+    one or several strips. These are re-tiled by lossless cropping."""
 
     def __init__(
         self,
@@ -109,28 +104,9 @@ class OmeTiffOneFrameImage(NdpiOneFrameImage, LevelTiffImage):
     ):
         super().__init__(page, file, base_size, tile_size)
         self._base_mpp = base_mpp
-        self._scale = self._calculate_scale(base_size)
-        self._pyramid_index = self._calculate_pyramidal_index(self._scale)
         self._mpp = self._calculate_mpp(base_mpp, self._scale)
         self._focal_plane = focal_plane
         self._optical_path = optical_path
-
-    def _read_page_metadata(self) -> None:
-        """Read nothing, as the metadata is from the OME XML and set in
-        `__init__`."""
-
-    def _read_image_size(self) -> Size:
-        if len(self._page.dataoffsets) > 1:
-            # The jpeg header of the first strip only holds the size of that strip.
-            return Size(self._page.imagewidth, self._page.imagelength)
-        return super()._read_image_size()
-
-    def _read_whole_frame(self) -> bytes:
-        return Jpeg.concatenate_scans(
-            iter(self._read_frames(range(len(self._page.dataoffsets)))),
-            self._page.jpegtables,
-            self._page.photometric == PHOTOMETRIC.RGB,
-        )
 
     def __repr__(self) -> str:
         return (
@@ -138,22 +114,6 @@ class OmeTiffOneFrameImage(NdpiOneFrameImage, LevelTiffImage):
             f"{self._tile_size}, {self._base_mpp}, {self._focal_plane}, "
             f"{self._optical_path})"
         )
-
-    @property
-    def scale(self) -> float:
-        return self._scale
-
-    @property
-    def pyramid_index(self) -> int:
-        return self._pyramid_index
-
-    @property
-    def pixel_spacing(self) -> SizeMm:
-        return self.mpp / 1000
-
-    @property
-    def focal_plane(self) -> float:
-        return self._focal_plane
 
     @property
     def optical_path(self) -> str:

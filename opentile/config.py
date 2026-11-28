@@ -30,7 +30,8 @@ class Settings:
     """
 
     ndpi_frame_cache: int = 128
-    """Number of frames to cache for ndpi."""
+    """Number of frames to cache for levels re-tiled from one frame (ndpi and ome
+    tiff)."""
     max_file_handles_per_file: int = 8
     """The most handles open at once to a local file for reading tiles. When all are in
     use, a read waits for a handle to be returned. Without a limit, a slide of many
