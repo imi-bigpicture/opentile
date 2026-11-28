@@ -328,3 +328,4 @@ class TestOmeTiffStripedTiler:
             assert isinstance(level, OmeTiffStripedImage)
             assert level.compression == COMPRESSION.NONE
             assert tile == decoded.tobytes()
+            assert list(level.get_all_tiles(raw=True)) == list(level.get_all_tiles())

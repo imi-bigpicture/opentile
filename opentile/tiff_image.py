@@ -240,7 +240,9 @@ class TiffImage(metaclass=ABCMeta):
         Parameters
         ----------
         raw: bool = False
-            Set to True to not do any format-specific processing on the tile.
+            Set to True to get the stored tiles of a natively tiled image, without
+            format-specific processing. Ignored for other images, e.g. decoded,
+            cropped or re-tiled ones.
 
         Returns
         ----------

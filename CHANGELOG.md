@@ -10,6 +10,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Fixed
 
 - Strip-stored OME-TIFF levels with a compression other than JPEG (e.g. LZW or DEFLATE) reported that compression although `get_tile()` serves raw pixels. They now report `COMPRESSION.NONE`.
+- `get_all_tiles(raw=True)` returned data that did not match the tiles for images that are not natively tiled, such as cropped Argos and Ndpi labels, re-tiled Ndpi levels (raising `IndexError` for single-frame ones) and decoded images, and tiles from the wrong position for Leica SCN labels. `raw` is now ignored for images that are not natively tiled.
 - Closing a tiler left a handle to the file open, so that on Windows the file could not be deleted.
 
 ## [0.27.0] - 2026-11-19

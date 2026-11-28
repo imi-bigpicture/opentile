@@ -226,8 +226,7 @@ class BaseTiffImage(TiffImage):
         return (self.get_decoded_tile(tile) for tile in tile_positions)
 
     def get_all_tiles(self, raw: bool = False) -> Iterator[bytes]:
-        if raw:
-            return (self._read_frame(index) for index in range(self.tiled_size.area))
+        # Only natively tiled images have stored tiles to serve raw.
         return (
             self.get_tile(tile.to_tuple()) for tile in self._tiled_region.iterate_all()
         )
@@ -543,6 +542,14 @@ class NativeTiledTiffImage(BaseTiffImage, metaclass=ABCMeta):
         """Return linear frame index for tile position."""
         frame_index = tile_point.y * self.tiled_size.width + tile_point.x
         return frame_index
+
+    def get_all_tiles(self, raw: bool = False) -> Iterator[bytes]:
+        if not raw:
+            return super().get_all_tiles()
+        return (
+            self._read_frame(self._tile_point_to_frame_index(tile))
+            for tile in self._tiled_region.iterate_all()
+        )
 
 
 class NativeTiledLevelImage(NativeTiledTiffImage, LevelTiffImage):
