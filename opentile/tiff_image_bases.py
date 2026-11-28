@@ -1002,7 +1002,9 @@ class StripedTiffImage(BaseTiffImage):
     """Non-tiled image stored as horizontal strips (e.g. thumbnail/overview images).
 
     `get_tile((0, 0))` returns the whole image: JPEG strips are concatenated into a
-    single JPEG scan, other compressions (NONE, LZW) have their strip bytes joined.
+    single JPEG scan and uncompressed strips are joined. A single LZW strip is served as
+    stored. Several LZW strips can not be joined, as each is an independently terminated
+    stream, so they are decoded and served as raw pixels.
     """
 
     def __init__(self, page: TiffPage, file: OpenTileFile):
@@ -1014,6 +1016,12 @@ class StripedTiffImage(BaseTiffImage):
         file: OpenTileFile
             File to read data from.
         """
+        # True if the strips can not be joined into the tile, so are decoded. Set
+        # before the base class init, where ArgosLabelImage reads a tile.
+        self._must_decode = len(page.dataoffsets) > 1 and page.compression not in (
+            COMPRESSION.JPEG,
+            COMPRESSION.NONE,
+        )
         add_rgb_colorspace_fix = (
             page.compression == COMPRESSION.JPEG and page.photometric == PHOTOMETRIC.RGB
         )
@@ -1024,13 +1032,20 @@ class StripedTiffImage(BaseTiffImage):
 
     @property
     def supported_compressions(self) -> Optional[list[COMPRESSION]]:
-        """`get_tile()` concatenates JPEG scans for JPEG-compressed stripes and
-        returns the raw stripe bytes for uncompressed (NONE) and LZW stripes."""
+        """The compressions of strips that `get_tile()` can serve."""
         return [COMPRESSION.JPEG, COMPRESSION.NONE, COMPRESSION.LZW]
+
+    @property
+    def compression(self) -> COMPRESSION:
+        if self._must_decode:
+            return COMPRESSION.NONE
+        return super().compression
 
     def get_tile(self, tile_position: tuple[int, int]) -> bytes:
         if tile_position != (0, 0):
             raise ValueError("Non-tiled image, expected tile_position (0, 0)")
+        if self._must_decode:
+            return self.get_decoded_tile(tile_position).tobytes()
         indices = range(len(self._page.dataoffsets))
         frames = self._read_frames(indices)
         if self.compression != COMPRESSION.JPEG:

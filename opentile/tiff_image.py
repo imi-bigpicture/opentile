@@ -96,7 +96,8 @@ class TiffImage(metaclass=ABCMeta):
     @property
     @abstractmethod
     def compression(self) -> COMPRESSION:
-        """Compression of image."""
+        """Compression of the tiles served by `get_tile()`, which is not always that
+        of the file. `COMPRESSION.NONE` means raw pixel bytes."""
         raise NotImplementedError()
 
     @property
