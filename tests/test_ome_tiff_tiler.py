@@ -43,13 +43,6 @@ PIXEL_SIZE = {
 }
 
 
-RESOLUTION: dict[str, Any] = {
-    "resolution": (20000, 20000),
-    "resolutionunit": "CENTIMETER",
-}
-"""Resolution tags, which levels read as one jpeg frame require."""
-
-
 def gradient(height: int, width: int) -> np.ndarray:
     y, x = np.mgrid[0:height, 0:width]
     return np.dstack([x % 256, y % 256, (x + y) // 2 % 256]).astype(np.uint8)
@@ -66,7 +59,6 @@ def write_jpeg_strip_level(
         subsampling=(1, 1),
         rowsperstrip=rows_per_strip,
         metadata={"axes": "YXS", **PIXEL_SIZE},
-        **RESOLUTION,
         **options,
     )
     return path
@@ -100,7 +92,6 @@ def write_encoded_strip_level(
             compression="jpeg",
             rowsperstrip=rows_per_strip,
             metadata={"axes": "YXS", **PIXEL_SIZE},
-            **RESOLUTION,
         )
     # The writer rounds the recorded strip height up to whole mcus.
     with tifffile.TiffFile(path, mode="r+") as tiff:
@@ -490,7 +481,6 @@ class TestOmeTiffStripedTiler:
                 rowsperstrip=rows_per_strip,
                 extratags=[(347, 7, len(tables), tables, True)],
                 metadata={"axes": "YXS", **PIXEL_SIZE},
-                **RESOLUTION,
             )
 
         with OmeTiffTiler(path, tile_size=32) as tiler:
@@ -578,6 +568,37 @@ class TestOmeTiffStripedTiler:
             with pytest.raises(JpegConcatenateError):
                 level.get_tile((0, 0))
 
+    @pytest.mark.parametrize(
+        "resolution",
+        [
+            # Written without a unit.
+            {},
+            {"resolution": (50000, 50000), "resolutionunit": "INCH"},
+        ],
+    )
+    def test_pixel_spacing_of_jpeg_level_is_from_ome_metadata(
+        self, tmp_path: Path, resolution: dict[str, Any]
+    ) -> None:
+        # Arrange
+        path = tmp_path / "level.ome.tiff"
+        tifffile.imwrite(
+            path,
+            gradient(48, 64),
+            photometric="rgb",
+            compression="jpeg",
+            metadata={"axes": "YXS", **PIXEL_SIZE},
+            **resolution,
+        )
+
+        with OmeTiffTiler(path, tile_size=32) as tiler:
+            # Act
+            level = tiler.get_level(0)
+
+            # Assert
+            assert isinstance(level, OmeTiffOneFrameImage)
+            assert level.mpp == SizeMm(0.5, 0.5)
+            assert level.focal_plane == 0.0
+
     def test_planar_separate_jpeg_level_is_decoded(self, tmp_path: Path) -> None:
         # Arrange
         path = tmp_path / "planar.ome.tiff"
@@ -589,7 +610,6 @@ class TestOmeTiffStripedTiler:
             compression="jpeg",
             rowsperstrip=16,
             metadata={"axes": "SYX", **PIXEL_SIZE},
-            **RESOLUTION,
         )
         stored = np.moveaxis(tifffile.imread(path), 0, -1)
 

@@ -115,6 +115,10 @@ class OmeTiffOneFrameImage(NdpiOneFrameImage, LevelTiffImage):
         self._focal_plane = focal_plane
         self._optical_path = optical_path
 
+    def _read_page_metadata(self) -> None:
+        """Read nothing, as the metadata is from the OME XML and set in
+        `__init__`."""
+
     def _read_image_size(self) -> Size:
         if len(self._page.dataoffsets) > 1:
             # The jpeg header of the first strip only holds the size of that strip.

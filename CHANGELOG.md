@@ -19,6 +19,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Decoded tiles of images storing each sample in a separate plane (e.g. strip-stored planar OME-TIFF levels) held the wrong pixels. The samples are now the last axis.
 - Only the first strip of OME-TIFF levels stored as several JPEG strips was read. The strips are now joined losslessly and served as JPEG tiles, or, for levels storing each sample in a separate plane, decoded and served as raw pixels, reported as `COMPRESSION.NONE`.
 - OME-TIFF levels stored as a single JPEG with separate JPEG tables could not be read.
+- Untiled JPEG OME-TIFF levels raised `ValueError` unless the resolution tags of the file were in centimeters, although the pixel size is read from the OME metadata.
 - `get_all_tiles(raw=True)` returned data that did not match the tiles for images that are not natively tiled, such as cropped Argos and Ndpi labels, re-tiled Ndpi levels (raising `IndexError` for single-frame ones) and decoded images, and tiles from the wrong position for Leica SCN labels. `raw` is now ignored for images that are not natively tiled.
 - Closing a tiler left a handle to the file open, so that on Windows the file could not be deleted.
 - Uncompressed overview and thumbnail images stored as several strips were returned with the byte order of the file. They are now decoded, so 16-bit big-endian pixels are returned in native byte order.

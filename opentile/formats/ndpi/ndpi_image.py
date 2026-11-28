@@ -90,7 +90,11 @@ class NdpiImage(BaseTiffImage):
             than the one stored.
         """
         super().__init__(page, file, tile_size=tile_size)
-        parser = NdpiPageParser(page)
+        self._read_page_metadata()
+
+    def _read_page_metadata(self) -> None:
+        """Set the focal plane and pixel spacing from the tags of the page."""
+        parser = NdpiPageParser(self._page)
         self._focal_plane = parser.focal_plane
         self._mpp = parser.mpp
 
