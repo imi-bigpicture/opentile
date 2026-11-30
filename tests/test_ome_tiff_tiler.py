@@ -15,7 +15,7 @@
 from hashlib import md5
 from io import BytesIO
 from pathlib import Path
-from typing import Any, cast
+from typing import Any, Optional, cast
 
 import numpy as np
 import pytest
@@ -24,6 +24,7 @@ from decoy import Decoy
 from PIL import Image
 from tifffile import COMPRESSION, PHOTOMETRIC, TiffPage
 
+from opentile.exceptions import UnsupportedFileError
 from opentile.formats import OmeTiffTiler
 from opentile.formats.ome.ome_tiff_image import (
     OmeTiffOneFrameImage,
@@ -420,6 +421,29 @@ class TestOmeTiffStripedTiler:
 
         # Assert
         assert np.array_equal(tile, data[:32, :32])
+
+    @pytest.mark.parametrize("compression", [None, "jpeg"])
+    def test_planar_separate_tiled_level_raises(
+        self, tmp_path: Path, compression: Optional[str]
+    ) -> None:
+        # Arrange
+        path = tmp_path / "planar.ome.tiff"
+        tifffile.imwrite(
+            path,
+            np.moveaxis(gradient(48, 64), -1, 0),
+            photometric="rgb",
+            planarconfig="separate",
+            compression=compression,
+            tile=(32, 32),
+            metadata={"axes": "SYX", **PIXEL_SIZE},
+        )
+
+        # Act, Assert
+        with (
+            OmeTiffTiler(path, tile_size=32) as tiler,
+            pytest.raises(UnsupportedFileError),
+        ):
+            tiler.get_level(0)
 
     @pytest.mark.parametrize(
         ["height", "width", "options"],

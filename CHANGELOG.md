@@ -17,6 +17,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `get_tile()` returned only the first strip of svs and Motic labels, and only the first strip or tile of OME-TIFF label, macro and thumbnail images stored as several. It now returns the whole image as one tile: JPEG strips are joined losslessly, and other images are returned as raw pixels, reported as `COMPRESSION.NONE`.
 - Associated images stored as several LZW strips (e.g. the Motic macro) were returned as joined strips, of which only the first could be decoded. They are now returned as raw pixels, reported as `COMPRESSION.NONE`.
 - Decoded tiles of images storing each sample in a separate plane (e.g. strip-stored planar OME-TIFF levels) held the wrong pixels. The samples are now the last axis.
+- Tiled OME-TIFF levels storing each color in a separate plane served the tiles of the first color only. Getting such a level now raises `UnsupportedFileError`.
 - Only the first strip of OME-TIFF levels stored as several JPEG strips was read. The strips are now joined losslessly and served as JPEG tiles, or, for levels storing each sample in a separate plane, decoded and served as raw pixels, reported as `COMPRESSION.NONE`.
 - OME-TIFF levels stored as a single JPEG with separate JPEG tables could not be read.
 - Untiled JPEG OME-TIFF levels raised `ValueError` unless the resolution tags of the file were in centimeters, although the pixel size is read from the OME metadata.

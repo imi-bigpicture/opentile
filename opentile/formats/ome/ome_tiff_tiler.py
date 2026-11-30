@@ -48,9 +48,8 @@ class OmeTiffTiler(Tiler):
     """Simple tiler for OME tiff. Works with images converted with QuPath using
     jpeg. Might report 'wrong' photometric interpretation. Rgb levels where the colors
     are separated are supported if stored as strips, and are then decoded. Tiled ones
-    are not supported: only the tiles of the first color are served. This could maybe
-    be supported by losslessly merging the rgb components (assuming they have the same
-    tables)."""
+    are not supported, and raise `UnsupportedFileError`. They could maybe be supported
+    by losslessly merging the rgb components (assuming they have the same tables)."""
 
     def __init__(
         self,
@@ -150,7 +149,15 @@ class OmeTiffTiler(Tiler):
         focal_plane, optical_path = self._get_focal_plane_and_optical_path(
             self._level_series_index, page
         )
+        planar_separate = (
+            tiff_page.planarconfig == PLANARCONFIG.SEPARATE
+            and tiff_page.samplesperpixel > 1
+        )
         if tiff_page.is_tiled:
+            if planar_separate:
+                raise UnsupportedFileError(
+                    "Tiled levels with the colors in separate planes are not supported."
+                )
             return OmeTiffTiledImage(
                 tiff_page,
                 self._file,
@@ -159,10 +166,6 @@ class OmeTiffTiler(Tiler):
                 focal_plane,
                 optical_path,
             )
-        planar_separate = (
-            tiff_page.planarconfig == PLANARCONFIG.SEPARATE
-            and tiff_page.samplesperpixel > 1
-        )
         if tiff_page.compression == COMPRESSION.JPEG and not planar_separate:
             # Untiled jpeg, in one or several strips, that is re-tiled by lossless
             # jpeg cropping.
