@@ -22,6 +22,7 @@ from typing import Optional, Union
 
 import opentile_jpeg
 
+from opentile.exceptions import OpenTileError
 from opentile.geometry import Size
 
 
@@ -65,19 +66,19 @@ class JpegInfo:
         return Size(8 * horizontal, 8 * vertical)
 
 
-class JpegTagNotFound(Exception):
+class JpegTagNotFound(OpenTileError):
     """Raised when expected Jpeg tag was not found."""
 
     pass
 
 
-class JpegCropError(Exception):
+class JpegCropError(OpenTileError, ValueError):
     """Raised when crop operation fails."""
 
     pass
 
 
-class JpegConcatenateError(Exception):
+class JpegConcatenateError(OpenTileError):
     """Raised when scans can not be concatenated."""
 
     pass
@@ -304,9 +305,22 @@ class Jpeg:
         Raises
         ----------
         JpegConcatenateError:
-            If the scans can not be concatenated.
+            If the scans can not be concatenated, also if one is empty or not a jpeg.
         """
         frames = [bytes(scan) for scan in scans]
+        try:
+            return cls._join_frames(frames, jpeg_tables, rgb_colorspace_fix)
+        except (ValueError, opentile_jpeg.JpegError, JpegTagNotFound) as exception:
+            raise JpegConcatenateError("Concatenation of scans failed.") from exception
+
+    @classmethod
+    def _join_frames(
+        cls,
+        frames: list[bytes],
+        jpeg_tables: Optional[bytes],
+        rgb_colorspace_fix: bool,
+    ) -> bytes:
+        """Return the frames joined as described by `concatenate_scans`."""
         if len(frames) == 1:
             return cls._add_jpeg_tables(frames[0], jpeg_tables, rgb_colorspace_fix)
         headers = [opentile_jpeg.header(frame) for frame in frames]
@@ -393,19 +407,16 @@ class Jpeg:
                 "The scans differ in width, sampling or quantization tables."
             )
         content_width = (scan_size.width + mcu.width - 1) // mcu.width * mcu.width
-        try:
-            return next(
-                iter(
-                    opentile_jpeg.compose(
-                        [(frame, 0, row) for row, frame in enumerate(frames)],
-                        (content_width, scan_size.height),
-                        (image_size.width, image_size.height),
-                        [(0, 0)],
-                    )
+        return next(
+            iter(
+                opentile_jpeg.compose(
+                    [(frame, 0, row) for row, frame in enumerate(frames)],
+                    (content_width, scan_size.height),
+                    (image_size.width, image_size.height),
+                    [(0, 0)],
                 )
             )
-        except (ValueError, opentile_jpeg.JpegError) as exception:
-            raise JpegConcatenateError("Concatenation of scans failed.") from exception
+        )
 
     @classmethod
     def _header_segments(cls, frame: bytes) -> list[tuple[int, bytes]]:

@@ -27,7 +27,7 @@ from opentile.cache import lru_cached_method
 from opentile.config import get_settings
 from opentile.file import OpenTileFile
 from opentile.geometry import Point, Size, SizeMm
-from opentile.jpeg import Jpeg, JpegCropError
+from opentile.jpeg import Jpeg
 from opentile.tiff_image import LevelTiffImage
 from opentile.tiff_image_bases import BaseTiffImage
 from opentile.tile_crop import FrameCrops, TileCrop
@@ -175,14 +175,7 @@ class CroppedTiledImage(BaseTiffImage, LevelTiffImage, metaclass=ABCMeta):
         Dict[Point, bytes]:
             Created tiles ordered by tile coordinate.
         """
-        try:
-            tiles = Jpeg.crop_multiple(frame, frame_crops.crop_parameters)
-        except JpegCropError:
-            raise ValueError(
-                f"Failed to crop at position {frame_crops.position} with "
-                f"parameters {frame_crops.crop_parameters}. "
-                "This might be due using libjpeg-turbo < 2.1."
-            ) from None
+        tiles = Jpeg.crop_multiple(frame, frame_crops.crop_parameters)
         return {tile.position: tiles[i] for i, tile in enumerate(frame_crops.tiles)}
 
     def _group_by_frame(

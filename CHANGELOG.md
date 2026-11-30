@@ -11,6 +11,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - Overview and thumbnail images of other compressions than JPEG, LZW or uncompressed are served instead of raising `NonSupportedCompressionError`.
 - Label, overview and thumbnail images with a different bit depth per sample (e.g. RGB565) raise `UnsupportedFileError`.
+- `JpegCropError` is an `OpenTileError` and a `ValueError`. A failed crop of a re-tiled level raises it instead of a plain `ValueError`.
+- The error raised for a JPEG that lacks an expected marker is an `OpenTileError`.
 
 ### Fixed
 
@@ -27,7 +29,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Uncompressed images with big-endian pixels of 16 bits or wider, and bit-packed label, overview and thumbnail images, were returned as stored in the file. They are now returned as pixels in native byte order. Such tiled images offer no `tile_byte_ranges`, and `get_all_tiles(raw=True)` still returns their stored tiles.
 - Overview and thumbnail images stored as a single JPEG strip with restart markers were returned corrupted. A single strip is no longer rewritten, only given the JPEG tables of the file if it uses them.
 - OME-TIFF label, macro and thumbnail images and svs and Motic labels stored as a single JPEG with separate JPEG tables were returned without the tables. They are now returned as a complete JPEG.
-- Images stored as several JPEG strips with huffman tables of their own, such as the coarsest level of some QPTIFF files, or with restart markers, were returned corrupted. They are now joined correctly, and strips that can not be joined without loss raise `JpegConcatenateError`.
+- Images stored as several JPEG strips with huffman tables of their own, such as the coarsest level of some QPTIFF files, or with restart markers, were returned corrupted. They are now joined correctly, and strips that can not be joined without loss raise `JpegConcatenateError`, an `OpenTileError`.
 
 ## [0.27.0] - 2026-11-19
 
