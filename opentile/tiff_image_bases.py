@@ -19,6 +19,7 @@ a strategy with a role from `opentile.tiff_image` that formats instantiate.
 """
 
 import math
+import sys
 from abc import ABCMeta
 from collections.abc import Iterator, Sequence
 from functools import cached_property
@@ -1035,7 +1036,8 @@ class StripedTiffImage(BaseTiffImage):
     are concatenated into a single JPEG, without loss. Other pages of several strips
     or tiles are decoded and served as raw pixels: LZW strips, for example, can not
     be joined, as each is an independently terminated stream, and neither can strips
-    holding one sample each.
+    holding one sample each. An uncompressed page is also decoded if its bytes are not
+    the pixels, being bit-packed or in the other byte order.
     """
 
     def __init__(self, page: TiffPage, file: OpenTileFile):
@@ -1048,20 +1050,25 @@ class StripedTiffImage(BaseTiffImage):
             File to read data from.
         """
         has_several_chunks = len(page.dataoffsets) > 1
-        # True if the strips or tiles can not be joined into the tile, so are decoded.
+        # True if the stored data can not be served as the tile, so is decoded.
         # Set before the base class init, where ArgosLabelImage reads a tile.
-        self._must_decode = has_several_chunks and (
-            page.is_tiled
-            or page.compression != COMPRESSION.JPEG
-            or self._is_planar_separate(page)
+        self._must_decode = (
+            has_several_chunks
+            and (
+                page.is_tiled
+                or page.compression != COMPRESSION.JPEG
+                or self._is_planar_separate(page)
+            )
+        ) or (
+            page.compression == COMPRESSION.NONE and not self._holds_native_pixels(page)
         )
         add_rgb_colorspace_fix = (
             page.compression == COMPRESSION.JPEG and page.photometric == PHOTOMETRIC.RGB
         )
         # A single stored tile may be larger than the image, and is served as stored.
-        # Several tiles are served as one tile the size of the image.
+        # Decoded tiles are served as one tile the size of the image.
         tile_size = None
-        if has_several_chunks and page.is_tiled:
+        if self._must_decode and page.is_tiled:
             tile_size = Size(page.imagewidth, page.imagelength)
         super().__init__(page, file, add_rgb_colorspace_fix, tile_size)
 
@@ -1094,6 +1101,17 @@ class StripedTiffImage(BaseTiffImage):
         if tile_position != (0, 0):
             raise ValueError("Non-tiled image, expected tile_position (0, 0)")
         return self._decode_page()
+
+    @staticmethod
+    def _holds_native_pixels(page: TiffPage) -> bool:
+        """True if the data of an uncompressed page is its pixels as held in memory:
+        whole bytes per sample, in the byte order of the machine."""
+        if page.bitspersample == 8:
+            return True
+        native_byte_order = "<" if sys.byteorder == "little" else ">"
+        return (
+            page.bitspersample % 8 == 0 and page.parent.byteorder == native_byte_order
+        )
 
 
 class StripedThumbnailImage(StripedTiffImage, ThumbnailTiffImage):

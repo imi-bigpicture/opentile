@@ -155,6 +155,60 @@ class TestSingleTileImages:
             assert image.compression == COMPRESSION.NONE
             assert tile == data.tobytes()
 
+    @pytest.mark.parametrize(
+        "options",
+        [
+            {"byteorder": ">"},
+            {"byteorder": ">", "tile": (64, 64)},
+            {"bitspersample": 12},
+            {"bitspersample": 1},
+        ],
+    )
+    def test_uncompressed_data_that_is_not_the_pixels_is_served_decoded(
+        self, tmp_path: Path, options: dict[str, Any]
+    ):
+        # Arrange: a single strip or tile
+        data = (np.arange(64 * 48) * 7 % 4096).astype(np.uint16).reshape(48, 64)
+        if options.get("bitspersample") == 1:
+            data = data % 3 == 0
+        path = write_page(
+            tmp_path / "stored.tif", data, photometric="minisblack", **options
+        )
+
+        with OpenTileFile(path) as file:
+            page = file.tiff.pages.first
+            assert len(page.dataoffsets) == 1
+            image = StripedAssociatedImage(page, file)
+
+            # Act
+            tile = image.get_tile((0, 0))
+
+            # Assert
+            assert image.compression == COMPRESSION.NONE
+            assert image.tile_size == image.image_size
+            assert tile == data.tobytes()
+
+    def test_single_uncompressed_strip_of_native_pixels_is_served_as_stored(
+        self, tmp_path: Path
+    ):
+        # Arrange
+        data = (np.arange(64 * 48) * 7).astype(np.uint16).reshape(48, 64)
+        path = write_page(
+            tmp_path / "native.tif", data, photometric="minisblack", byteorder="<"
+        )
+
+        with OpenTileFile(path) as file:
+            page = file.tiff.pages.first
+            image = StripedAssociatedImage(page, file)
+            stored = file.read(page.dataoffsets[0], page.databytecounts[0])
+
+            # Act
+            tile = image.get_tile((0, 0))
+
+            # Assert
+            assert image.compression == COMPRESSION.NONE
+            assert tile == stored == data.tobytes()
+
     @pytest.mark.parametrize("compression", [None, "zlib"])
     def test_several_tiles_are_served_decoded_as_one_tile(
         self, tmp_path: Path, compression: Optional[str]
@@ -177,9 +231,20 @@ class TestSingleTileImages:
             assert image.tile_size == image.image_size
             assert tile == data.tobytes()
 
-    def test_single_tile_larger_than_image_is_served_as_stored(self, tmp_path: Path):
+    @pytest.mark.parametrize(
+        ["compression", "expected_compression"],
+        [(None, COMPRESSION.NONE), ("zlib", COMPRESSION.ADOBE_DEFLATE)],
+    )
+    def test_single_tile_larger_than_image_is_served_as_stored(
+        self,
+        tmp_path: Path,
+        compression: Optional[str],
+        expected_compression: COMPRESSION,
+    ):
         # Arrange
-        path = write_page(tmp_path / "tiled.tif", compression="zlib", tile=(64, 64))
+        path = write_page(
+            tmp_path / "tiled.tif", compression=compression, tile=(64, 64)
+        )
 
         with OpenTileFile(path) as file:
             page = file.tiff.pages.first
@@ -192,7 +257,7 @@ class TestSingleTileImages:
             # Assert
             assert tile == stored
             assert image.tile_size.to_tuple() == (64, 64)
-            assert image.compression == COMPRESSION.ADOBE_DEFLATE
+            assert image.compression == expected_compression
 
     def test_single_jpeg_strip_with_restart_markers_is_served_as_stored(
         self, tmp_path: Path
