@@ -19,6 +19,7 @@ a strategy with a role from `opentile.tiff_image` that formats instantiate.
 """
 
 import math
+import sys
 from abc import ABCMeta
 from collections.abc import Iterator, Sequence
 from functools import cached_property
@@ -29,6 +30,7 @@ from numpy.typing import NDArray
 from tifffile import (
     COMPRESSION,
     PHOTOMETRIC,
+    PLANARCONFIG,
     TiffPage,
     TiffTags,
 )
@@ -37,6 +39,7 @@ from upath import UPath
 from opentile.exceptions import (
     NonDyadicPyramidLevelError,
     NonSupportedCompressionError,
+    UnsupportedFileError,
 )
 from opentile.file import FrameReader, OpenTileFile
 from opentile.geometry import Point, PointF, Region, Size, SizeMm
@@ -50,6 +53,9 @@ from opentile.tiff_image import (
 )
 from opentile.tile_byte_ranges import TileByteRanges
 from opentile.tile_overlap import TileOverlap
+
+# The byte order of the machine, as tifffile names that of a file.
+_NATIVE_BYTE_ORDER = "<" if sys.byteorder == "little" else ">"
 
 
 class BaseTiffImage(TiffImage):
@@ -123,6 +129,17 @@ class BaseTiffImage(TiffImage):
         return COMPRESSION(self._page.compression)
 
     @property
+    def _decodes_ycbcr_jpeg(self) -> bool:
+        """True if the served pixels are decoded from YCbCr jpeg. Decoding converts
+        them to RGB without subsampling, so the tags of the page do not describe
+        them."""
+        return (
+            self.compression == COMPRESSION.NONE
+            and self._page.compression == COMPRESSION.JPEG
+            and self._page.photometric == PHOTOMETRIC.YCBCR
+        )
+
+    @property
     def encoded_info(self) -> Optional[Union[JpegInfo, Jpeg2000Info]]:
         return self._encoded_info
 
@@ -156,6 +173,8 @@ class BaseTiffImage(TiffImage):
                 return PHOTOMETRIC.YCBCR
             if self.compression == COMPRESSION.APERIO_JP2000_YCBC:
                 return PHOTOMETRIC.YCBCR
+        if self._decodes_ycbcr_jpeg:
+            return PHOTOMETRIC.RGB
         return PHOTOMETRIC(self._page.photometric)
 
     @property
@@ -163,6 +182,8 @@ class BaseTiffImage(TiffImage):
         info = self.encoded_info
         if info is not None:
             return info.subsampling
+        if self._decodes_ycbcr_jpeg:
+            return None
         return self._page.subsampling
 
     @property
@@ -226,8 +247,7 @@ class BaseTiffImage(TiffImage):
         return (self.get_decoded_tile(tile) for tile in tile_positions)
 
     def get_all_tiles(self, raw: bool = False) -> Iterator[bytes]:
-        if raw:
-            return (self._read_frame(index) for index in range(self.tiled_size.area))
+        # Only natively tiled images have stored tiles to serve raw.
         return (
             self.get_tile(tile.to_tuple()) for tile in self._tiled_region.iterate_all()
         )
@@ -240,6 +260,18 @@ class BaseTiffImage(TiffImage):
 
     def close(self) -> None:
         self._file.close()
+
+    @staticmethod
+    def _is_planar_separate(page: TiffPage) -> bool:
+        """True if each sample of the page is stored as a plane of its own."""
+        return page.planarconfig == PLANARCONFIG.SEPARATE and page.samplesperpixel > 1
+
+    def _decode_page(self) -> np.ndarray:
+        """Decode the whole page, with the samples as the last axis."""
+        image = self._page.asarray(squeeze=True)
+        if self._is_planar_separate(self._page):
+            return np.moveaxis(image, 0, -1)
+        return image
 
     def _read_frame(self, index: int) -> bytes:
         """Read frame bytes at index from file.
@@ -458,16 +490,30 @@ class NativeTiledTiffImage(BaseTiffImage, metaclass=ABCMeta):
 
     def _prepare_tile_frame(self, frame_index: int, frame: bytes) -> bytes:
         """Make a frame just read from the page ready to serve, by prepending the
-        page's jpeg tables to the abbreviated frame when the page uses them (otherwise
-        the frame is served as read).
+        page's jpeg tables to the abbreviated frame when the page uses them, or by
+        swapping the bytes of pixels stored in the other byte order (otherwise the
+        frame is served as read).
 
         The single seam shared by `get_tile` and `get_tiles`, so that a subclass
         serving a frame the page does not store (see `SparseTiledLevelImage`) only has
         to override this to reach both.
         """
+        if self._must_swap_bytes:
+            assert self._page.dtype is not None
+            return np.frombuffer(frame, self._page.dtype).byteswap().tobytes()
         if not self._jpeg_tables:
             return frame
         return self._add_jpeg_tables(frame, self._jpeg_tables)
+
+    @cached_property
+    def _must_swap_bytes(self) -> bool:
+        """True if the tiles are stored uncompressed in the other byte order than that
+        of the machine, so their bytes are swapped to be the pixels."""
+        return (
+            self._page.compression == COMPRESSION.NONE
+            and self._page.bitspersample in (16, 32, 64)
+            and self._page.parent.byteorder != _NATIVE_BYTE_ORDER
+        )
 
     @property
     def tile_byte_ranges(self) -> Optional[TileByteRanges]:
@@ -476,6 +522,8 @@ class NativeTiledTiffImage(BaseTiffImage, metaclass=ABCMeta):
     @cached_property
     def _tile_byte_ranges(self) -> Optional[TileByteRanges]:
         """Built when first asked for."""
+        if self._must_swap_bytes:
+            return None
         minimum_length = 1
         if self._jpeg_tables:
             prefix_and_scan_offset = self._jpeg_prefix_and_scan_offset
@@ -533,8 +581,12 @@ class NativeTiledTiffImage(BaseTiffImage, metaclass=ABCMeta):
                 dtype=self.np_dtype,
             )
 
-        frame = self.get_tile(tile_position)
         frame_index = self._tile_point_to_frame_index(tile_point)
+        # The page decodes data in the byte order of the file.
+        if self._must_swap_bytes:
+            frame = self._read_frame(frame_index)
+        else:
+            frame = self.get_tile(tile_position)
         data, _, _ = self._page.decode(frame, frame_index)
         assert isinstance(data, np.ndarray)
         return data.squeeze((0, 3) if self.samples_per_pixel == 1 else 0)
@@ -543,6 +595,14 @@ class NativeTiledTiffImage(BaseTiffImage, metaclass=ABCMeta):
         """Return linear frame index for tile position."""
         frame_index = tile_point.y * self.tiled_size.width + tile_point.x
         return frame_index
+
+    def get_all_tiles(self, raw: bool = False) -> Iterator[bytes]:
+        if not raw:
+            return super().get_all_tiles()
+        return (
+            self._read_frame(self._tile_point_to_frame_index(tile))
+            for tile in self._tiled_region.iterate_all()
+        )
 
 
 class NativeTiledLevelImage(NativeTiledTiffImage, LevelTiffImage):
@@ -735,7 +795,7 @@ class DecodedTiledTiffImage(BaseTiffImage, metaclass=ABCMeta):
     @cached_property
     def _decoded_image(self) -> np.ndarray:
         """The whole page decoded once (tifffile reassembles the strips/tiles)."""
-        return self._page.asarray(squeeze=True)
+        return self._decode_page()
 
     def get_decoded_tile(self, tile_position: tuple[int, int]) -> np.ndarray:
         """Return the decoded tile at tile position, cropped from the decoded page and
@@ -992,10 +1052,16 @@ class SparseTiledLevelImage(NativeTiledTiffImage, LevelTiffImage):
 
 
 class StripedTiffImage(BaseTiffImage):
-    """Non-tiled image stored as horizontal strips (e.g. thumbnail/overview images).
+    """Image served as one tile, usually stored as horizontal strips (e.g. label,
+    overview and thumbnail images).
 
-    `get_tile((0, 0))` returns the whole image: JPEG strips are concatenated into a
-    single JPEG scan, other compressions (NONE, LZW) have their strip bytes joined.
+    `get_tile((0, 0))` returns the whole image. A single strip or tile is served as
+    stored, with the jpeg tables of the page added to a jpeg that uses them. JPEG strips
+    are concatenated into a single JPEG, without loss. Other pages of several strips
+    or tiles are decoded and served as raw pixels: LZW strips, for example, can not
+    be joined, as each is an independently terminated stream, and neither can strips
+    holding one sample each. An uncompressed page is also decoded if its bytes are not
+    the pixels, being bit-packed or in the other byte order.
     """
 
     def __init__(self, page: TiffPage, file: OpenTileFile):
@@ -1006,28 +1072,62 @@ class StripedTiffImage(BaseTiffImage):
             TiffPage defining the page.
         file: OpenTileFile
             File to read data from.
+
+        Raises
+        ----------
+        UnsupportedFileError
+            If the samples of the page differ in bit depth.
         """
+        # tifffile gives one bit depth per sample only if they differ, e.g. RGB565.
+        if isinstance(page.bitspersample, tuple):
+            raise UnsupportedFileError(
+                f"Samples of differing bit depths {page.bitspersample} are not "
+                "supported."
+            )
+        has_several_chunks = len(page.dataoffsets) > 1
+        # True if the stored data can not be served as the tile, so is decoded.
+        # Set before the base class init, where ArgosLabelImage reads a tile.
+        self._must_decode = (
+            has_several_chunks
+            and (
+                page.is_tiled
+                or page.compression != COMPRESSION.JPEG
+                or self._is_planar_separate(page)
+            )
+        ) or (
+            page.compression == COMPRESSION.NONE and not self._holds_native_pixels(page)
+        )
         add_rgb_colorspace_fix = (
             page.compression == COMPRESSION.JPEG and page.photometric == PHOTOMETRIC.RGB
         )
-        super().__init__(page, file, add_rgb_colorspace_fix)
+        # A single stored tile may be larger than the image, and is served as stored.
+        # Decoded tiles are served as one tile the size of the image.
+        tile_size = None
+        if self._must_decode and page.is_tiled:
+            tile_size = Size(page.imagewidth, page.imagelength)
+        super().__init__(page, file, add_rgb_colorspace_fix, tile_size)
 
     def __repr__(self) -> str:
-        return f"{type(self).__name__}({self._page}, {self._file}"
+        return f"{type(self).__name__}({self._page}, {self._file})"
 
     @property
     def supported_compressions(self) -> Optional[list[COMPRESSION]]:
-        """`get_tile()` concatenates JPEG scans for JPEG-compressed stripes and
-        returns the raw stripe bytes for uncompressed (NONE) and LZW stripes."""
-        return [COMPRESSION.JPEG, COMPRESSION.NONE, COMPRESSION.LZW]
+        return None
+
+    @property
+    def compression(self) -> COMPRESSION:
+        if self._must_decode:
+            return COMPRESSION.NONE
+        return super().compression
 
     def get_tile(self, tile_position: tuple[int, int]) -> bytes:
         if tile_position != (0, 0):
             raise ValueError("Non-tiled image, expected tile_position (0, 0)")
-        indices = range(len(self._page.dataoffsets))
-        frames = self._read_frames(indices)
+        if self._must_decode:
+            return self.get_decoded_tile(tile_position).tobytes()
         if self.compression != COMPRESSION.JPEG:
-            return b"".join(frames)
+            return self._read_frame(0)
+        frames = self._read_frames(range(len(self._page.dataoffsets)))
         return Jpeg.concatenate_scans(
             iter(frames), self._page.jpegtables, self._add_rgb_colorspace_fix
         )
@@ -1035,7 +1135,17 @@ class StripedTiffImage(BaseTiffImage):
     def get_decoded_tile(self, tile_position: tuple[int, int]) -> np.ndarray:
         if tile_position != (0, 0):
             raise ValueError("Non-tiled image, expected tile_position (0, 0)")
-        return self._page.asarray(squeeze=True)
+        return self._decode_page()
+
+    @staticmethod
+    def _holds_native_pixels(page: TiffPage) -> bool:
+        """True if the data of an uncompressed page is its pixels as held in memory:
+        whole bytes per sample, in the byte order of the machine."""
+        if page.bitspersample == 8:
+            return True
+        return (
+            page.bitspersample % 8 == 0 and page.parent.byteorder == _NATIVE_BYTE_ORDER
+        )
 
 
 class StripedThumbnailImage(StripedTiffImage, ThumbnailTiffImage):
@@ -1104,7 +1214,7 @@ class DecodedSingleFrameImage(BaseTiffImage, metaclass=ABCMeta):
     def get_decoded_tile(self, tile_position: tuple[int, int]) -> np.ndarray:
         if tile_position != (0, 0):
             raise ValueError("Non-tiled image, expected tile_position (0, 0)")
-        return self._page.asarray(squeeze=True)
+        return self._decode_page()
 
     def get_tile(self, tile_position: tuple[int, int]) -> bytes:
         return self.get_decoded_tile(tile_position).tobytes()
@@ -1148,37 +1258,3 @@ class DecodedThumbnailImage(DecodedSingleFrameImage, ThumbnailTiffImage):
     @property
     def pixel_spacing(self) -> SizeMm:
         return self._mpp / 1000
-
-
-class NativeSingleFrameImage(BaseTiffImage, metaclass=ABCMeta):
-    """Meta class for a page stored as a single frame, served as one tile.
-
-    The stored frame is passed through untouched, whatever its compression (e.g. an lzw
-    label), the single-frame counterpart of `NativeTiledTiffImage`. Contrast
-    `DecodedSingleFrameImage`, which decodes the page instead of passing it through.
-    """
-
-    @property
-    def supported_compressions(self) -> Optional[list[COMPRESSION]]:
-        return None
-
-    def get_tile(self, tile_position: tuple[int, int]) -> bytes:
-        if tile_position != (0, 0):
-            raise ValueError("Non-tiled image, expected tile_position (0, 0)")
-        return self._read_frame(0)
-
-    def get_decoded_tile(self, tile_position: tuple[int, int]) -> np.ndarray:
-        if tile_position != (0, 0):
-            raise ValueError("Non-tiled image, expected tile_position (0, 0)")
-        return self._page.asarray(squeeze=True)
-
-
-class SingleFrameAssociatedImage(NativeSingleFrameImage, AssociatedTiffImage):
-    """Associated image stored as a single frame, served as one tile.
-
-    Used by formats whose label is written as one frame rather than as strips.
-    """
-
-    @property
-    def pixel_spacing(self) -> Optional[SizeMm]:
-        return None

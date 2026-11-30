@@ -18,12 +18,11 @@ from typing import Union
 from opentile.geometry import Point, Size
 
 
-class NdpiTile:
-    """Defines a tile by position and coordinates and size for cropping out
-    out frame."""
+class TileCrop:
+    """Where one tile is cropped from a frame, by its position and size."""
 
     def __init__(self, position: Point, tile_size: Size, frame_size: Size) -> None:
-        """Create a ndpi tile and calculate cropping parameters.
+        """Calculate where to crop the tile at position from a frame.
 
         Parameters
         ----------
@@ -52,7 +51,7 @@ class NdpiTile:
         ) * self._tiles_per_frame
 
     def __eq__(self, other: object) -> bool:
-        if isinstance(other, NdpiTile):
+        if isinstance(other, TileCrop):
             return (
                 self.position == other.position
                 and self._tile_size == other._tile_size
@@ -105,20 +104,20 @@ class NdpiTile:
         return self._frame_size
 
 
-class NdpiFrameJob:
-    """A list of tiles to create from a frame. Tiles need to have the same
-    frame position."""
+class FrameCrops:
+    """The crops of the tiles to take from one frame. The tiles need to have the
+    same frame position."""
 
-    def __init__(self, tiles: Union[NdpiTile, list[NdpiTile]]) -> None:
-        """Create a frame job from given tile(s).
+    def __init__(self, tiles: Union[TileCrop, list[TileCrop]]) -> None:
+        """Create from the crop(s) of tile(s) of a frame.
 
         Parameters
         ----------
-        tiles: Union[NdpiTile, List[NdpiTile]]
-            Tile(s) to base the frame job on.
+        tiles: Union[TileCrop, List[TileCrop]]
+            Crop(s) of the tile(s) to take from the frame.
 
         """
-        if isinstance(tiles, NdpiTile):
+        if isinstance(tiles, TileCrop):
             tiles = [tiles]
         first_tile = tiles.pop(0)
         self._position = first_tile.frame_position
@@ -134,32 +133,32 @@ class NdpiFrameJob:
         return f"{type(self).__name__} of tiles {self.tiles}"
 
     def __eq__(self, other: object) -> bool:
-        if isinstance(other, NdpiFrameJob):
+        if isinstance(other, FrameCrops):
             return self.tiles == other.tiles
         return NotImplemented
 
     @property
     def position(self) -> Point:
-        """The frame position of the frame job."""
+        """The position of the frame."""
         return self._position
 
     @property
     def frame_size(self) -> Size:
-        """Frame size required for reading tiles in NdpiFrameJob."""
+        """Frame size required for the crops."""
         return self._frame_size
 
     @property
-    def tiles(self) -> list[NdpiTile]:
-        """Tiles in NdpiFrameJob."""
+    def tiles(self) -> list[TileCrop]:
+        """The crops of the tiles."""
         return self._tiles
 
     @property
     def crop_parameters(self) -> list[tuple[int, int, int, int]]:
-        """Parameters for croping tiles from frame in NdpiFrameJob."""
+        """Parameters for cropping the tiles from the frame."""
         return [(tile.left, tile.top, tile.width, tile.height) for tile in self._tiles]
 
-    def append(self, tile: NdpiTile) -> None:
-        """Add a tile to the tile job."""
+    def append(self, tile: TileCrop) -> None:
+        """Add the crop of a tile of the same frame."""
         if tile.frame_position != self.position:
             raise ValueError(f"{tile} does not match {self} frame position")
         self._tiles.append(tile)

@@ -96,7 +96,8 @@ class TiffImage(metaclass=ABCMeta):
     @property
     @abstractmethod
     def compression(self) -> COMPRESSION:
-        """Compression of image."""
+        """Compression of the tiles served by `get_tile()`, which is not always that
+        of the file. `COMPRESSION.NONE` means raw pixel bytes."""
         raise NotImplementedError()
 
     @property
@@ -240,7 +241,9 @@ class TiffImage(metaclass=ABCMeta):
         Parameters
         ----------
         raw: bool = False
-            Set to True to not do any format-specific processing on the tile.
+            Set to True to get the stored tiles of a natively tiled image, without
+            format-specific processing. Ignored for other images, e.g. decoded,
+            cropped or re-tiled ones.
 
         Returns
         ----------

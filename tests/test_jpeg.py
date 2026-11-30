@@ -25,8 +25,9 @@ from imagecodecs import JPEG, jpeg_decode, jpeg_encode
 from PIL import Image
 from tifffile import TiffFile, TiffPage
 
+from opentile.exceptions import OpenTileError
 from opentile.geometry import Size
-from opentile.jpeg import Jpeg, JpegProcess
+from opentile.jpeg import Jpeg, JpegConcatenateError, JpegCropError, JpegProcess
 from opentile.jpeg.jpeg import JpegTagNotFound
 
 test_data_dir = os.environ.get("OPENTILE_TESTDIR", "tests/testdata")
@@ -188,6 +189,59 @@ class TestJpeg:
 
         # Assert
         assert np.array_equal(jpeg_decode(frame), expected)
+
+    @pytest.mark.parametrize(
+        ["heights", "qualities"],
+        [
+            # Quantization tables of their own.
+            ((16, 16), (95, 50)),
+            # A scan ends within a mcu.
+            ((12, 12), (95, 95)),
+            # A scan before the last is shorter than the first.
+            ((16, 8, 16), (95, 95, 95)),
+        ],
+    )
+    def test_concatenate_scans_that_can_not_be_joined_raises(
+        self, heights: tuple[int, ...], qualities: tuple[int, ...]
+    ):
+        # Arrange
+        scans = [
+            bytes(jpeg_encode(np.zeros((height, 32, 3), np.uint8), level=quality))
+            for height, quality in zip(heights, qualities)
+        ]
+
+        # Act, Assert
+        with pytest.raises(JpegConcatenateError):
+            Jpeg.concatenate_scans(iter(scans), None)
+
+    @pytest.mark.parametrize("broken", [b"", b"not a jpeg"])
+    @pytest.mark.parametrize(
+        ["valid_scans", "jpeg_tables"],
+        [
+            # Joined after another scan.
+            (1, None),
+            # A single scan, only read to add the tables to it.
+            (0, b"\xff\xd8\xff\xd9"),
+        ],
+    )
+    def test_concatenate_scans_of_broken_scan_raises(
+        self, broken: bytes, valid_scans: int, jpeg_tables: Optional[bytes]
+    ):
+        # Arrange
+        valid = bytes(jpeg_encode(np.zeros((16, 32, 3), np.uint8)))
+        scans = [valid] * valid_scans + [broken]
+
+        # Act, Assert: an error caught as any other of opentile
+        with pytest.raises(OpenTileError) as error:
+            Jpeg.concatenate_scans(iter(scans), jpeg_tables)
+        assert isinstance(error.value, JpegConcatenateError)
+
+    @pytest.mark.parametrize("expected_error", [OpenTileError, ValueError])
+    def test_crop_of_broken_frame_raises(self, expected_error: type[Exception]):
+        # Act, Assert
+        with pytest.raises(expected_error) as error:
+            Jpeg.crop_multiple(b"not a jpeg", [(0, 0, 8, 8)])
+        assert isinstance(error.value, JpegCropError)
 
     @pytest.mark.parametrize(
         ["luminance", "expected_value"], [(0.0, 0), (0.5, 128), (1.0, 255)]
@@ -456,6 +510,14 @@ class TestJpegMalformedInput:
 
         # Act, Assert
         with pytest.raises(JpegTagNotFound):
+            Jpeg.concatenate_fragments(fragments, bytes([0xFF, 0xD8]))
+
+    def test_missing_tag_raises_opentile_error(self):
+        # Arrange
+        fragments = iter([bytes([0xFF])])
+
+        # Act, Assert
+        with pytest.raises(OpenTileError):
             Jpeg.concatenate_fragments(fragments, bytes([0xFF, 0xD8]))
 
     def test_concatenate_fragments_accepts_restart_marker(self):

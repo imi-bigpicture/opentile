@@ -365,6 +365,8 @@ class OpenTileFile:
     def _open_tiff_file(self, fs: AbstractFileSystem, path: str) -> TiffFile:
         """Open and parse the file as a TiffFile, closing the handle on error."""
         opened_file = cast(BinaryIO, fs.open(path))
+        # TiffFile does not close a file it is given, so `close()` does.
+        self._opened_file = opened_file
         try:
             return TiffFile(opened_file)
         except (FileNotFoundError, TiffFileError):
@@ -420,9 +422,10 @@ class OpenTileFile:
         return self._frame_reader.read_multiple(offsets_bytecounts)
 
     def close(self) -> None:
-        """Close the reader and the TiffFile."""
+        """Close the reader, the TiffFile and the file it reads."""
         self._frame_reader.close()
         self._tiff_file.close()
+        self._opened_file.close()
 
     def __enter__(self) -> "OpenTileFile":
         return self

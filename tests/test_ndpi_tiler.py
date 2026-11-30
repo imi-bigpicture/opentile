@@ -27,10 +27,10 @@ from opentile.formats.ndpi.ndpi_image import (
     NdpiStripedImage,
 )
 from opentile.formats.ndpi.ndpi_metadata import NdpiMetadata
-from opentile.formats.ndpi.ndpi_tile import NdpiFrameJob, NdpiTile
 from opentile.geometry import Point, Size, SizeMm
 from opentile.jpeg import Jpeg
 from opentile.tiff_image import LevelTiffImage
+from opentile.tile_crop import FrameCrops, TileCrop
 from tests.filepaths import (
     ndpi_file_path,
     ndpi_jpeg_size_file_path,
@@ -213,28 +213,28 @@ class TestNdpiTiler:
 
     def test_create_tiles(self, level: NdpiStripedImage, tile_size: Size):
         # Arrange
-        frame_job = NdpiFrameJob(
-            [NdpiTile(Point(x, 0), tile_size, level.frame_size) for x in range(4)]
+        frame_crops = FrameCrops(
+            [TileCrop(Point(x, 0), tile_size, level.frame_size) for x in range(4)]
         )
         tiles_single = [level.get_tile((x, 0)) for x in range(4)]
 
         # Act
-        ((job, frame),) = list(level._read_job_frames([frame_job]))
-        tiles = list(level._crop_to_tiles(job, frame).values())
+        ((crops, frame),) = list(level._read_crop_frames([frame_crops]))
+        tiles = list(level._crop_to_tiles(crops, frame).values())
 
         # Assert
         assert tiles == tiles_single
 
     def test_crop_to_tiles(self, level: NdpiStripedImage, tile_size: Size):
         # Arrange
-        frame_job = NdpiFrameJob(
-            [NdpiTile(Point(x, 0), tile_size, level.frame_size) for x in range(4)]
+        frame_crops = FrameCrops(
+            [TileCrop(Point(x, 0), tile_size, level.frame_size) for x in range(4)]
         )
         tiles_single = {Point(x, 0): level.get_tile((x, 0)) for x in range(4)}
-        ((job, frame),) = list(level._read_job_frames([frame_job]))
+        ((crops, frame),) = list(level._read_crop_frames([frame_crops]))
 
         # Act
-        tiles = level._crop_to_tiles(job, frame)
+        tiles = level._crop_to_tiles(crops, frame)
 
         assert tiles == tiles_single
 
@@ -242,7 +242,7 @@ class TestNdpiTiler:
         # Arrange
 
         # Act
-        tile = NdpiTile(Point(5, 5), tile_size, level.frame_size)
+        tile = TileCrop(Point(5, 5), tile_size, level.frame_size)
 
         assert (tile.left, tile.top, tile.width, tile.height) == (512, 0, 512, 512)
 
@@ -262,7 +262,7 @@ class TestNdpiTiler:
         expected_frame_position: Point,
     ):
         # Arrange
-        tile = NdpiTile(tile_point, tile_size, level.frame_size)
+        tile = TileCrop(tile_point, tile_size, level.frame_size)
 
         # Act
         frame_position = tile.frame_position
@@ -270,46 +270,46 @@ class TestNdpiTiler:
         # Assert
         assert frame_position == expected_frame_position
 
-    def test_frame_job(self, level: NdpiStripedImage, tile_size: Size):
+    def test_frame_crops(self, level: NdpiStripedImage, tile_size: Size):
         # Arrange
-        tile0 = NdpiTile(Point(3, 0), tile_size, level.frame_size)
+        tile0 = TileCrop(Point(3, 0), tile_size, level.frame_size)
 
         # Act
-        frame_job = NdpiFrameJob([tile0])
+        frame_crops = FrameCrops([tile0])
 
         # Assert
-        assert frame_job.position == Point(0, 0)
+        assert frame_crops.position == Point(0, 0)
 
-    def test_frame_job_append(self, level: NdpiStripedImage, tile_size: Size):
+    def test_frame_crops_append(self, level: NdpiStripedImage, tile_size: Size):
         # Arrange
-        tile0 = NdpiTile(Point(3, 0), tile_size, level.frame_size)
-        frame_job = NdpiFrameJob([tile0])
-        tile1 = NdpiTile(Point(2, 0), tile_size, level.frame_size)
+        tile0 = TileCrop(Point(3, 0), tile_size, level.frame_size)
+        frame_crops = FrameCrops([tile0])
+        tile1 = TileCrop(Point(2, 0), tile_size, level.frame_size)
 
         # Act
-        frame_job.append(tile1)
+        frame_crops.append(tile1)
 
         # Assert
-        assert frame_job.tiles == [tile0, tile1]
+        assert frame_crops.tiles == [tile0, tile1]
 
-    def test_frame_jobs_raises_when_not_on_row(
+    def test_frame_crops_raises_when_not_on_row(
         self, level: NdpiStripedImage, tile_size: Size
     ):
         # Arrange
-        tile0 = NdpiTile(Point(3, 0), tile_size, level.frame_size)
-        frame_job = NdpiFrameJob([tile0])
-        tile2 = NdpiTile(Point(2, 1), tile_size, level.frame_size)
+        tile0 = TileCrop(Point(3, 0), tile_size, level.frame_size)
+        frame_crops = FrameCrops([tile0])
+        tile2 = TileCrop(Point(2, 1), tile_size, level.frame_size)
 
         # Act & Assert
         with pytest.raises(ValueError):
-            frame_job.append(tile2)
+            frame_crops.append(tile2)
 
-    def test_sort_into_frame_jobs(self, level: NdpiStripedImage, tile_size: Size):
+    def test_group_by_frame(self, level: NdpiStripedImage, tile_size: Size):
         # Arrange
         expected = [
-            NdpiFrameJob(
+            FrameCrops(
                 [
-                    NdpiTile(
+                    TileCrop(
                         Point(index_x_0 + index_x_1, index_y),
                         tile_size,
                         level.frame_size,
@@ -322,11 +322,11 @@ class TestNdpiTiler:
         ]
 
         # Act
-        frame_jobs = level._sort_into_frame_jobs(
+        all_frame_crops = level._group_by_frame(
             [(index_x, index_y) for index_x in range(8) for index_y in range(2)]
         )
 
-        assert frame_jobs == expected
+        assert all_frame_crops == expected
 
     def test_stripe_size(self, level: NdpiStripedImage):
         # Arrange

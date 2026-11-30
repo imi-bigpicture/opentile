@@ -22,7 +22,7 @@ striped JPEG, identical to Svs. These subclasses reuse that behaviour.
 from typing import Optional
 
 import numpy as np
-from tifffile import TiffPage
+from tifffile import COMPRESSION, TiffPage
 
 from opentile.file import OpenTileFile
 from opentile.geometry import Size, SizeMm
@@ -101,6 +101,11 @@ class ArgosLabelImage(StripedTiffImage, AssociatedTiffImage):
         return Size(width - self._crop_from, self._page.imagelength)
 
     @property
+    def supported_compressions(self) -> Optional[list[COMPRESSION]]:
+        """The label is cropped losslessly from the macro, which needs jpeg."""
+        return [COMPRESSION.JPEG]
+
+    @property
     def pixel_spacing(self) -> Optional[SizeMm]:
         return None
 
@@ -114,4 +119,4 @@ class ArgosLabelImage(StripedTiffImage, AssociatedTiffImage):
     def get_decoded_tile(self, tile_position: tuple[int, int]) -> np.ndarray:
         if tile_position != (0, 0):
             raise ValueError("Non-tiled image, expected tile_position (0, 0)")
-        return self._page.asarray(squeeze=True)[:, self._crop_from :]
+        return self._decode_page()[:, self._crop_from :]

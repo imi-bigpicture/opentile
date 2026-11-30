@@ -14,7 +14,6 @@
 
 """Image implementations for ndpi files."""
 
-from abc import abstractmethod
 from collections.abc import Iterator, Sequence
 from functools import cached_property
 from typing import Optional
@@ -24,13 +23,13 @@ from imagecodecs import jpeg_decode
 from tifffile import COMPRESSION, RESUNIT, TiffPage
 
 from opentile.cache import lru_cached_method
-from opentile.config import get_settings
 from opentile.file import OpenTileFile
-from opentile.formats.ndpi.ndpi_tile import NdpiFrameJob, NdpiTile
+from opentile.frame_cropped_image import CroppedTiledImage, OneFrameImage
 from opentile.geometry import Point, Region, Size, SizeMm
-from opentile.jpeg import Jpeg, JpegCropError
-from opentile.tiff_image import AssociatedTiffImage, LevelTiffImage
+from opentile.jpeg import Jpeg
+from opentile.tiff_image import AssociatedTiffImage
 from opentile.tiff_image_bases import BaseTiffImage, OverlappingLevelTiffImage
+from opentile.tile_crop import FrameCrops
 from opentile.tile_overlap import TileOverlap
 
 
@@ -70,12 +69,7 @@ class NdpiPageParser:
 
 
 class NdpiImage(BaseTiffImage):
-    def __init__(
-        self,
-        page: TiffPage,
-        file: OpenTileFile,
-        tile_size: Optional[Size] = None,
-    ):
+    def __init__(self, page: TiffPage, file: OpenTileFile):
         """Ndpi image that should not be tiled (e.g. overview or label). Jpeg data is
         served as-is; other codecs (e.g. JPEG XR) are decoded via the page.
 
@@ -85,11 +79,8 @@ class NdpiImage(BaseTiffImage):
             TiffPage defining the page.
         file: OpenTileFile
             File to read data from.
-        tile_size: Optional[Size] = None
-            Size of the tiles to produce, for images that are re-tiled to a grid other
-            than the one stored.
         """
-        super().__init__(page, file, tile_size=tile_size)
+        super().__init__(page, file)
         parser = NdpiPageParser(page)
         self._focal_plane = parser.focal_plane
         self._mpp = parser.mpp
@@ -223,7 +214,9 @@ class NdpiLabelImage(NdpiAssociatedImage):
         return int(width * crop / self.mcu.width) * self.mcu.width
 
 
-class NdpiTiledImage(NdpiImage, LevelTiffImage):
+class NdpiOneFrameImage(OneFrameImage):
+    """Ndpi level containing only one frame that should be tiled."""
+
     def __init__(
         self,
         page: TiffPage,
@@ -231,253 +224,13 @@ class NdpiTiledImage(NdpiImage, LevelTiffImage):
         base_size: Size,
         tile_size: Size,
     ):
-        """Metaclass for a tiled ndpi image.
-
-        Parameters
-        ----------
-        page: TiffPage
-            TiffPage defining the page.
-        file: OpenTileFile
-            File to read data from.
-        base_size: Size
-            Size of base level in pyramid.
-        tile_size: Size
-            Requested tile size.
-        """
-        super().__init__(page, file, tile_size)
-        self._base_size = base_size
-        self._file_frame_size = self._get_file_frame_size()
-        self._frame_size = Size.max(self.tile_size, self._file_frame_size)
-        self._scale = self._calculate_scale(self._base_size)
-        self._pyramid_index = self._calculate_pyramidal_index(self._scale)
-
-    def __repr__(self) -> str:
-        return (
-            f"{type(self).__name__}({self._page}, {self._file}, "
-            f"{self._base_size}, {self.tile_size}"
-        )
-
-    @property
-    def supported_compressions(self) -> Optional[list[COMPRESSION]]:
-        return [COMPRESSION.JPEG]
-
-    @property
-    def suggested_minimum_chunk_size(self) -> int:
-        return max(self._frame_size.width // self._tile_size.width, 1)
-
-    @property
-    def tile_size(self) -> Size:
-        """The size of the tiles to generate."""
-        return self._tile_size
-
-    @property
-    def frame_size(self) -> Size:
-        """The default read size used for reading frames."""
-        return self._frame_size
-
-    @property
-    def scale(self) -> float:
-        return self._scale
-
-    @property
-    def pyramid_index(self) -> int:
-        return self._pyramid_index
-
-    @abstractmethod
-    def _read_job_frames(
-        self, frame_jobs: Sequence[NdpiFrameJob]
-    ) -> Iterator[tuple[NdpiFrameJob, bytes]]:
-        """Yield each (frame job, concatenated jpeg frame) for the frame jobs."""
-        raise NotImplementedError()
-
-    @abstractmethod
-    def _get_file_frame_size(self) -> Size:
-        """Return size of single frame/stripe in file."""
-        raise NotImplementedError()
-
-    @abstractmethod
-    def _get_frame_size_for_tile(self, tile_position: Point) -> Size:
-        """Return frame size used for creating tile at tile position."""
-        raise NotImplementedError()
-
-    def get_tile(self, tile_position: tuple[int, int]) -> bytes:
-        return next(self.get_tiles([tile_position]))
-
-    def get_decoded_tile(self, tile_position: tuple[int, int]) -> np.ndarray:
-        return next(self.get_decoded_tiles([tile_position]))
-
-    def get_tiles(self, tile_positions: Sequence[tuple[int, int]]) -> Iterator[bytes]:
-        frame_jobs = self._sort_into_frame_jobs(tile_positions)
-        return (
-            tile
-            for frame_job, frame in self._read_job_frames(frame_jobs)
-            for tile in self._crop_to_tiles(frame_job, frame).values()
-        )
-
-    def get_decoded_tiles(
-        self, tile_positions: Sequence[tuple[int, int]]
-    ) -> Iterator[np.ndarray]:
-        frame_jobs = self._sort_into_frame_jobs(tile_positions)
-        return (
-            jpeg_decode(tile)
-            for frame_job, frame in self._read_job_frames(frame_jobs)
-            for tile in self._crop_to_tiles(frame_job, frame).values()
-        )
-
-    def _crop_to_tiles(
-        self, frame_job: NdpiFrameJob, frame: bytes
-    ) -> dict[Point, bytes]:
-        """Crop jpeg data to tiles.
-
-        Parameters
-        ----------
-        frame_job: NdpiFrameJob
-            Frame job defining the tiles to produce by cropping jpeg data.
-        frame: bytes
-            Data to crop from.
-
-        Returns
-        ----------
-        Dict[Point, bytes]:
-            Created tiles ordered by tile coordinate.
-        """
-        try:
-            tiles = Jpeg.crop_multiple(frame, frame_job.crop_parameters)
-        except JpegCropError:
-            raise ValueError(
-                f"Failed to crop at position {frame_job.position} with "
-                f"parameters {frame_job.crop_parameters}. "
-                "This might be due using libjpeg-turbo < 2.1."
-            ) from None
-        return {tile.position: tiles[i] for i, tile in enumerate(frame_job.tiles)}
-
-    def _sort_into_frame_jobs(
-        self, tile_positions: Sequence[tuple[int, int]]
-    ) -> list[NdpiFrameJob]:
-        """Sorts tile positions into frame jobs (i.e. from the same frame.)
-
-        Parameters
-        ----------
-        tile_positions: Sequence[Point]
-            List of position to sort.
-
-        Returns
-        ----------
-        List[NdpiFrameJob]
-            List of created frame jobs.
-
-        """
-        frame_jobs: dict[Point, NdpiFrameJob] = {}
-        for tile_position in tile_positions:
-            tile_point = Point.from_tuple(tile_position)
-            if not self._check_if_tile_inside_image(tile_point):
-                raise ValueError(
-                    f"Tile {tile_point} is outside tiled size {self.tiled_size}"
-                )
-            frame_size = self._get_frame_size_for_tile(tile_point)
-            tile = NdpiTile(tile_point, self.tile_size, frame_size)
-            if tile.frame_position in frame_jobs:
-                frame_jobs[tile.frame_position].append(tile)
-            else:
-                frame_jobs[tile.frame_position] = NdpiFrameJob(tile)
-        return list(frame_jobs.values())
+        super().__init__(page, file, base_size, tile_size)
+        parser = NdpiPageParser(page)
+        self._focal_plane = parser.focal_plane
+        self._mpp = parser.mpp
 
 
-class NdpiOneFrameImage(NdpiTiledImage):
-    """Class for a ndpi image containing only one frame that should be tiled.
-    The frame can be of any size (smaller or larger than the wanted tile size).
-    The frame is padded to an even multiple of tile size.
-    """
-
-    def _read_image_size(self) -> Size:
-        """Return the pixel size of the level, taken from the single frame's jpeg
-        header rather than the tiff tags.
-
-        On heavily downsampled levels the two disagree: the tags round only the
-        dimension that is fractional, while the jpeg adjusts both to preserve the
-        aspect ratio (e.g. tags 322x167 for a jpeg of 322x166). The jpeg defines the
-        coded mcu count and is authoritative. The rows the tags claim beyond it are
-        mcu padding rather than scanned image, and are served as image data if they
-        fall within the padding, or fail to decode if they do not.
-
-        Falls back to the tiff tags if the frame holds no readable start of frame tag.
-        """
-        if self._page.dataoffsets and self._page.databytecounts:
-            header = self._file.read(
-                self._page.dataoffsets[0],
-                min(self._page.databytecounts[0], Jpeg.MAX_HEADER_BYTES),
-            )
-            jpeg_image_size = Jpeg.image_size(header)
-            if jpeg_image_size is not None:
-                return jpeg_image_size
-        return super()._read_image_size()
-
-    def _get_file_frame_size(self) -> Size:
-        """Return size of the single frame in file. For single framed image
-        this is equal to the level size.
-
-        Returns
-        ----------
-        Size
-            The size of frame in the file.
-        """
-        return self.image_size
-
-    def _get_frame_size_for_tile(self, tile_position: Point) -> Size:
-        """Return read frame size for tile position. For single frame image
-        the read frame size is the image size rounded up to the closest tile
-        size.
-
-        Returns
-        ----------
-        Size
-            The read frame size.
-        """
-        return ((self.frame_size) // self.tile_size + 1) * self.tile_size
-
-    def _read_job_frames(
-        self, frame_jobs: Sequence[NdpiFrameJob]
-    ) -> Iterator[tuple[NdpiFrameJob, bytes]]:
-        for frame_job in frame_jobs:
-            yield (
-                frame_job,
-                self._read_extended_frame(frame_job.position, frame_job.frame_size),
-            )
-
-    @lru_cached_method(maxsize=lambda: get_settings().ndpi_frame_cache)
-    def _read_extended_frame(self, position: Point, frame_size: Size) -> bytes:
-        """Return padded image covering tile coordinate as valid jpeg bytes.
-
-        Parameters
-        ----------
-        frame_position: Point
-            Upper left tile position that should be covered by the frame.
-        frame_size: Size
-            Size of the frame to read.
-
-        Returns
-        ----------
-        bytes
-            Frame
-        """
-        if position != Point(0, 0):
-            raise ValueError("Frame position not (0, 0) for one frame level.")
-        frame = self._read_frame(0)
-        if (
-            self.image_size.width % self.mcu.width != 0
-            or self.image_size.height % self.mcu.height != 0
-        ):
-            # Extend to whole MCUs
-            even_size = Size.ceil_div(self.image_size, self.mcu) * self.mcu
-            frame = Jpeg.manipulate_header(frame, even_size)
-        # Use crop_multiple as it allows extending frame
-        tile = Jpeg.crop_multiple(frame, [(0, 0, frame_size.width, frame_size.height)])[
-            0
-        ]
-        return tile
-
-
-class NdpiStripedImage(NdpiTiledImage):
+class NdpiStripedImage(CroppedTiledImage):
     """Class for a ndpi image containing stripes. Frames are constructed by
     concatenating multiple stripes, and from the frame one or more tiles can be
     produced by lossless cropping.
@@ -504,6 +257,9 @@ class NdpiStripedImage(NdpiTiledImage):
             Requested tile size.
         """
         super().__init__(page, file, base_size, tile_size)
+        parser = NdpiPageParser(page)
+        self._focal_plane = parser.focal_plane
+        self._mpp = parser.mpp
         self._striped_size = Size(self._page.chunked[1], self._page.chunked[0])
         if self._page.jpegheader is None:
             raise ValueError("Missing jpeg header for striped ndpi image")
@@ -593,27 +349,30 @@ class NdpiStripedImage(NdpiTiledImage):
             height = self.frame_size.height
         return Size(width, height)
 
-    def _read_job_frames(
-        self, frame_jobs: Sequence[NdpiFrameJob]
-    ) -> Iterator[tuple[NdpiFrameJob, bytes]]:
-        """Yield each (frame job, concatenated jpeg frame), reading the stripes
-        for *all* frame jobs in a single call. A single frame's stripes are
-        scattered through the raster-ordered file, but the union over all jobs
+    def _read_crop_frames(
+        self, all_frame_crops: Sequence[FrameCrops]
+    ) -> Iterator[tuple[FrameCrops, bytes]]:
+        """Yield each (frame crops, concatenated jpeg frame), reading the stripes
+        for *all* frames in a single call. A single frame's stripes are
+        scattered through the raster-ordered file, but the union over all frames
         forms contiguous runs, so the read can be coalesced.
         """
-        job_indices = [
-            (frame_job, self._stripe_indices(frame_job.position, frame_job.frame_size))
-            for frame_job in frame_jobs
+        crops_indices = [
+            (
+                frame_crops,
+                self._stripe_indices(frame_crops.position, frame_crops.frame_size),
+            )
+            for frame_crops in all_frame_crops
         ]
         frame_indices = sorted(
-            {index for _, indices in job_indices for index in indices}
+            {index for _, indices in crops_indices for index in indices}
         )
         stripes = dict(zip(frame_indices, self._read_frames(frame_indices)))
-        for frame_job, indices in job_indices:
+        for frame_crops, indices in crops_indices:
             frame_stripes = (stripes[index] for index in indices)
-            header = self._header(frame_job.frame_size)
+            header = self._header(frame_crops.frame_size)
             frame = Jpeg.concatenate_fragments(frame_stripes, header)
-            yield frame_job, frame
+            yield frame_crops, frame
 
     def _stripe_indices(self, position: Point, frame_size: Size) -> list[int]:
         """Return the stripe indices that make up the frame at position."""

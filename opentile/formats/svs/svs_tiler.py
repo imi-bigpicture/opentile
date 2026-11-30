@@ -29,7 +29,6 @@ from opentile.metadata import Metadata
 from opentile.tiff_format import TiffFormat
 from opentile.tiff_image import AssociatedTiffImage, LevelTiffImage, ThumbnailTiffImage
 from opentile.tiff_image_bases import (
-    SingleFrameAssociatedImage,
     StripedAssociatedImage,
     StripedThumbnailImage,
 )
@@ -101,7 +100,7 @@ class SvsTiler(Tiler):
     def _create_label(self, page: int = 0) -> AssociatedTiffImage:
         if self._label_series_index is None:
             raise MissingAssociatedImageError("No label detected in file")
-        return SingleFrameAssociatedImage(
+        return StripedAssociatedImage(
             self._get_tiff_page(self._label_series_index, 0, page),
             self._file,
         )

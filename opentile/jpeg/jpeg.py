@@ -22,6 +22,7 @@ from typing import Optional, Union
 
 import opentile_jpeg
 
+from opentile.exceptions import OpenTileError
 from opentile.geometry import Size
 
 
@@ -65,14 +66,20 @@ class JpegInfo:
         return Size(8 * horizontal, 8 * vertical)
 
 
-class JpegTagNotFound(Exception):
+class JpegTagNotFound(OpenTileError):
     """Raised when expected Jpeg tag was not found."""
 
     pass
 
 
-class JpegCropError(Exception):
+class JpegCropError(OpenTileError, ValueError):
     """Raised when crop operation fails."""
+
+    pass
+
+
+class JpegConcatenateError(OpenTileError):
+    """Raised when scans can not be concatenated."""
 
     pass
 
@@ -102,6 +109,8 @@ class Jpeg:
     }
     _APP14 = 0xEE
     _SOS = 0xDA
+    _SOF0 = 0xC0
+    _DRI = 0xDD
     _SOF_HEADER_BYTES = 6
     """Bytes of a start-of-frame segment before the per-component triplets:
     precision(1), height(2), width(2), components(1)."""
@@ -270,16 +279,21 @@ class Jpeg:
         jpeg_tables: Optional[bytes],
         rgb_colorspace_fix: bool = False,
     ) -> bytes:
-        """Return frame created by horizontal concatenating scans. Scans must
-        have the same header content, and only the last scan is allowed to have
-        a different height.
+        """Return frame created by vertically concatenating scans, without loss. The
+        scans must have the same width, sampling and quantization tables, and all but
+        the last the same height, of a whole number of mcus.
+
+        The compressed data of the scans is spliced together if their headers differ
+        in nothing but the height and they hold no restart markers. Otherwise, e.g.
+        for scans with huffman tables of their own, the frame is composed from their
+        DCT blocks, which is slower. A single scan is only given the jpeg tables.
 
         Parameters
         ----------
         scans: Iterator[bytes]
             Iterator providing scans to concatenate.
         jpeg_tables: Optional[bytes]
-            Optional jpeg tables to insert into frame.
+            Optional jpeg tables to insert.
         rgb_colorspace_fix: bool = False
             If to apply rgb color space fix (for svs files).
 
@@ -287,45 +301,146 @@ class Jpeg:
         ----------
         bytes:
             Concatenated frame in bytes.
+
+        Raises
+        ----------
+        JpegConcatenateError:
+            If the scans can not be concatenated, also if one is empty or not a jpeg.
         """
-        frame = bytearray()
-        image_width: Optional[int] = None
-        image_height = 0
-        scan_size: Optional[Size] = None
-        mcu: Optional[Size] = None
-        for scan_index, scan in enumerate(scans):
-            header = opentile_jpeg.header(bytes(scan[: cls.MAX_HEADER_BYTES]))
-            width, height = header.width, header.height
-            if image_width is None:
-                image_width = width
-                image_height = height
-                scan_size = Size(width, height)
-                scan_start = 0
-                mcu = cls._mcu_size(header)
-            else:
-                image_height += height
-                start_of_scan, length = cls._find_tag(scan, cls.start_of_scan())
+        frames = [bytes(scan) for scan in scans]
+        try:
+            return cls._join_frames(frames, jpeg_tables, rgb_colorspace_fix)
+        except (ValueError, opentile_jpeg.JpegError, JpegTagNotFound) as exception:
+            raise JpegConcatenateError("Concatenation of scans failed.") from exception
+
+    @classmethod
+    def _join_frames(
+        cls,
+        frames: list[bytes],
+        jpeg_tables: Optional[bytes],
+        rgb_colorspace_fix: bool,
+    ) -> bytes:
+        """Return the frames joined as described by `concatenate_scans`."""
+        if len(frames) == 1:
+            return cls._add_jpeg_tables(frames[0], jpeg_tables, rgb_colorspace_fix)
+        headers = [opentile_jpeg.header(frame) for frame in frames]
+        scan_size = Size(headers[0].width, headers[0].height)
+        if (
+            any(header.height != scan_size.height for header in headers[:-1])
+            or headers[-1].height > scan_size.height
+        ):
+            raise JpegConcatenateError("The scans differ in height.")
+        image_size = Size(scan_size.width, sum(header.height for header in headers))
+        mcu = cls._mcu_size(headers[0])
+        if cls._can_splice(frames, scan_size, mcu, image_size.height):
+            frame = cls._splice_scans(frames, scan_size.ceil_div(mcu).area, image_size)
+            return cls._add_jpeg_tables(frame, jpeg_tables, rgb_colorspace_fix)
+        frames = [
+            cls._add_jpeg_tables(frame, jpeg_tables, rgb_colorspace_fix)
+            for frame in frames
+        ]
+        return cls._compose_scans(frames, scan_size, mcu, image_size)
+
+    @classmethod
+    def _can_splice(
+        cls, frames: Sequence[bytes], scan_size: Size, mcu: Size, image_height: int
+    ) -> bool:
+        """Return True if `_splice_scans` gives a correct frame. When in doubt False,
+        as the frames can then still be composed."""
+        segments = dict(cls._iter_segments(frames[0]))
+        first_header = cls._header_segments(frames[0])
+        return (
+            # Each scan becomes a restart interval, so must end with a whole mcu and
+            # not hold more mcus than the interval can. The interval and the height
+            # are 16 bit values.
+            scan_size.height % mcu.height == 0
+            and scan_size.ceil_div(mcu).area <= 0xFFFF
+            and image_height <= 0xFFFF
+            # A baseline scan of all components, without restart markers of its own.
+            and cls._SOF0 in segments
+            and segments.get(cls._SOS, b"")[:1] == segments[cls._SOF0][5:6]
+            and not any(segments.get(cls._DRI, b""))
+            # Only the header of the first frame is kept.
+            and all(
+                frame.endswith(cls.end_of_image())
+                and cls._header_segments(frame) == first_header
+                for frame in frames
+            )
+        )
+
+    @classmethod
+    def _splice_scans(
+        cls, frames: Sequence[bytes], restart_interval: int, image_size: Size
+    ) -> bytes:
+        """Return the first frame with the compressed data of the others appended,
+        each as a restart interval."""
+        spliced = bytearray()
+        for index, frame in enumerate(frames):
+            scan_start = 0
+            if index > 0:
+                start_of_scan, length = cls._find_tag(frame, cls.start_of_scan())
                 if start_of_scan is None or length is None:
                     raise JpegTagNotFound("Start of scan not found in header")
                 scan_start = start_of_scan + length + 2
+            spliced += frame[scan_start:-2]
+            spliced += b"\xff" + cls.restart_mark(index)
+        spliced[-2:] = cls.end_of_image()
+        return bytes(cls._manipulate_header(spliced, image_size, restart_interval))
 
-            frame += scan[scan_start:-2]
-            frame += b"\xff" + cls.restart_mark(scan_index)
-
-        frame[-2:] = cls.end_of_image()
-
-        assert image_width is not None and scan_size is not None and mcu is not None
-        restart_interval = scan_size.ceil_div(mcu).area
-        image_size = Size(image_width, image_height)
-        frame = cls._manipulate_header(frame, image_size, restart_interval)
-
-        if jpeg_tables is not None:
-            prefix, scan_offset = cls.calculate_prefix_and_scan_offset(
-                frame, jpeg_tables, rgb_colorspace_fix
+    @classmethod
+    def _compose_scans(
+        cls, frames: Sequence[bytes], scan_size: Size, mcu: Size, image_size: Size
+    ) -> bytes:
+        """Return frame composed from the DCT blocks of the complete jpeg frames."""
+        # The composed frame uses the quantization tables of the first frame.
+        decoding_parameters = {
+            tuple(
+                (marker, segment)
+                for marker, segment in cls._header_segments(frame)
+                if marker in cls._SOF_MARKERS
+                or marker == cls.TAGS["quantization table"]
             )
-            return cls.add_jpeg_prefix(prefix, scan_offset, frame)
+            for frame in frames
+        }
+        if len(decoding_parameters) > 1:
+            raise JpegConcatenateError(
+                "The scans differ in width, sampling or quantization tables."
+            )
+        content_width = (scan_size.width + mcu.width - 1) // mcu.width * mcu.width
+        return next(
+            iter(
+                opentile_jpeg.compose(
+                    [(frame, 0, row) for row, frame in enumerate(frames)],
+                    (content_width, scan_size.height),
+                    (image_size.width, image_size.height),
+                    [(0, 0)],
+                )
+            )
+        )
 
-        return bytes(frame)
+    @classmethod
+    def _header_segments(cls, frame: bytes) -> list[tuple[int, bytes]]:
+        """Return the marker segments of the frame header, with the height left out of
+        the start of frame."""
+        return [
+            # Start of frame: precision(1), height(2), width(2), components...
+            (marker, bytes(segment[:1] + segment[3:]))
+            if marker in cls._SOF_MARKERS
+            else (marker, bytes(segment))
+            for marker, segment in cls._iter_segments(frame)
+        ]
+
+    @classmethod
+    def _add_jpeg_tables(
+        cls, frame: bytes, jpeg_tables: Optional[bytes], rgb_colorspace_fix: bool
+    ) -> bytes:
+        """Return the frame with the jpeg tables, if any, inserted."""
+        if jpeg_tables is None:
+            return frame
+        prefix, scan_offset = cls.calculate_prefix_and_scan_offset(
+            frame, jpeg_tables, rgb_colorspace_fix
+        )
+        return cls.add_jpeg_prefix(prefix, scan_offset, frame)
 
     @classmethod
     def fill_frame(cls, frame: bytes, luminance: float) -> bytes:

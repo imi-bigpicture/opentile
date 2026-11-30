@@ -16,21 +16,20 @@
 
 from typing import Optional
 
-import numpy as np
 from tifffile import COMPRESSION, TiffPage
 
 from opentile.file import OpenTileFile
-from opentile.formats.ndpi.ndpi_tiler import NdpiOneFrameImage
+from opentile.frame_cropped_image import OneFrameImage
 from opentile.geometry import Size, SizeMm
 from opentile.tiff_image import AssociatedTiffImage, LevelTiffImage, ThumbnailTiffImage
 from opentile.tiff_image_bases import (
-    BaseTiffImage,
     DecodedTiledTiffImage,
     NativeTiledTiffImage,
+    StripedTiffImage,
 )
 
 
-class OmeTiffImage(BaseTiffImage):
+class OmeTiffImage(StripedTiffImage):
     def __init__(
         self,
         page: TiffPage,
@@ -40,20 +39,6 @@ class OmeTiffImage(BaseTiffImage):
         super().__init__(page, file)
         self._base_mpp = base_mpp
         self._mpp = base_mpp
-
-    @property
-    def supported_compressions(self) -> Optional[list[COMPRESSION]]:
-        return None
-
-    def get_tile(self, tile_position: tuple[int, int]) -> bytes:
-        if tile_position != (0, 0):
-            raise ValueError("Non-tiled image, expected tile_position (0, 0)")
-        return self._read_frame(0)
-
-    def get_decoded_tile(self, tile_position: tuple[int, int]) -> np.ndarray:
-        if tile_position != (0, 0):
-            raise ValueError("Non-tiled image, expected tile_position (0, 0)")
-        return self._page.asarray(squeeze=True)
 
 
 class OmeTiffAssociatedImage(OmeTiffImage, AssociatedTiffImage):
@@ -103,11 +88,9 @@ class OmeTiffThumbnailImage(OmeTiffImage, ThumbnailTiffImage):
         return self._scale
 
 
-class OmeTiffOneFrameImage(NdpiOneFrameImage, LevelTiffImage):
-    """Some ome tiff files have levels that are not tiled, similar to ndpi.
-    Not sure if this is something worth supporting yet, and if so should either
-    refactor the ndpi-classes to separate out the ndpi-specific metadata
-    processing or make a new metadata processing class."""
+class OmeTiffOneFrameImage(OneFrameImage):
+    """Some ome tiff files have levels that are not tiled, but stored as a jpeg, in
+    one or several strips. These are re-tiled by lossless cropping."""
 
     def __init__(
         self,
@@ -121,8 +104,6 @@ class OmeTiffOneFrameImage(NdpiOneFrameImage, LevelTiffImage):
     ):
         super().__init__(page, file, base_size, tile_size)
         self._base_mpp = base_mpp
-        self._scale = self._calculate_scale(base_size)
-        self._pyramid_index = self._calculate_pyramidal_index(self._scale)
         self._mpp = self._calculate_mpp(base_mpp, self._scale)
         self._focal_plane = focal_plane
         self._optical_path = optical_path
@@ -133,22 +114,6 @@ class OmeTiffOneFrameImage(NdpiOneFrameImage, LevelTiffImage):
             f"{self._tile_size}, {self._base_mpp}, {self._focal_plane}, "
             f"{self._optical_path})"
         )
-
-    @property
-    def scale(self) -> float:
-        return self._scale
-
-    @property
-    def pyramid_index(self) -> int:
-        return self._pyramid_index
-
-    @property
-    def pixel_spacing(self) -> SizeMm:
-        return self.mpp / 1000
-
-    @property
-    def focal_plane(self) -> float:
-        return self._focal_plane
 
     @property
     def optical_path(self) -> str:

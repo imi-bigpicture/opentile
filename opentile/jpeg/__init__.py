@@ -14,6 +14,18 @@
 
 """Module containing jpeg handling."""
 
-from opentile.jpeg.jpeg import Jpeg, JpegCropError, JpegInfo, JpegProcess
+from opentile.jpeg.jpeg import (
+    Jpeg,
+    JpegConcatenateError,
+    JpegCropError,
+    JpegInfo,
+    JpegProcess,
+)
 
-__all__ = ["Jpeg", "JpegCropError", "JpegInfo", "JpegProcess"]
+__all__ = [
+    "Jpeg",
+    "JpegConcatenateError",
+    "JpegCropError",
+    "JpegInfo",
+    "JpegProcess",
+]

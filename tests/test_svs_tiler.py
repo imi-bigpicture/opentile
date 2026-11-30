@@ -241,10 +241,13 @@ class TestSvsTiler:
         # Arrange
 
         # Act
-        label = tiler.get_label().get_tile((0, 0))
+        label = tiler.get_label()
+        tile = label.get_tile((0, 0))
 
-        # Assert
-        assert md5(label).hexdigest() == "ccf1bfe9a9a82a4988caead8137f739d"
+        # Assert: the lzw strips are decoded into the whole image
+        assert label.compression == COMPRESSION.NONE
+        assert len(tile) == label.image_size.area * label.samples_per_pixel
+        assert tile == label.get_decoded_tile((0, 0)).tobytes()
 
     def test_get_overview(self, tiler: SvsTiler):
         # Arrange

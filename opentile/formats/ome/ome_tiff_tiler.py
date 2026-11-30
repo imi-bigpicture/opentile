@@ -21,7 +21,7 @@ from typing import Any, Optional, Union
 import numpy as np
 import ome_types
 from ome_types.model.simple_types import UnitsLength
-from tifffile import COMPRESSION, TiffFile, TiffPageSeries
+from tifffile import COMPRESSION, PLANARCONFIG, TiffFile, TiffPageSeries
 from upath import UPath
 
 from opentile.exceptions import (
@@ -46,9 +46,10 @@ from opentile.tiler import Tiler
 
 class OmeTiffTiler(Tiler):
     """Simple tiler for OME tiff. Works with images converted with QuPath using
-    jpeg. Might report 'wrong' photometric interpretation. Does not support rgb
-    images where the colors are separated. This could maybe be supported by
-    losslessly merging the rgb components (assuming they have the same tables)."""
+    jpeg. Might report 'wrong' photometric interpretation. Rgb levels where the colors
+    are separated are supported if stored as strips, and are then decoded. Tiled ones
+    are not supported, and raise `UnsupportedFileError`. They could maybe be supported
+    by losslessly merging the rgb components (assuming they have the same tables)."""
 
     def __init__(
         self,
@@ -148,7 +149,15 @@ class OmeTiffTiler(Tiler):
         focal_plane, optical_path = self._get_focal_plane_and_optical_path(
             self._level_series_index, page
         )
+        planar_separate = (
+            tiff_page.planarconfig == PLANARCONFIG.SEPARATE
+            and tiff_page.samplesperpixel > 1
+        )
         if tiff_page.is_tiled:
+            if planar_separate:
+                raise UnsupportedFileError(
+                    "Tiled levels with the colors in separate planes are not supported."
+                )
             return OmeTiffTiledImage(
                 tiff_page,
                 self._file,
@@ -157,8 +166,9 @@ class OmeTiffTiler(Tiler):
                 focal_plane,
                 optical_path,
             )
-        if tiff_page.compression == COMPRESSION.JPEG:
-            # Untiled single jpeg frame that is re-tiled by lossless jpeg cropping.
+        if tiff_page.compression == COMPRESSION.JPEG and not planar_separate:
+            # Untiled jpeg, in one or several strips, that is re-tiled by lossless
+            # jpeg cropping.
             return OmeTiffOneFrameImage(
                 tiff_page,
                 self._file,
@@ -168,7 +178,8 @@ class OmeTiffTiler(Tiler):
                 focal_plane,
                 optical_path,
             )
-        # Strip-stored (e.g. uncompressed) level: decode once and serve a tile grid.
+        # Other strip-stored (e.g. uncompressed) level: decode once and serve a tile
+        # grid.
         return OmeTiffStripedImage(
             tiff_page,
             self._file,

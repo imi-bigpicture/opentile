@@ -15,7 +15,9 @@
 from datetime import datetime
 from hashlib import md5
 
+import numpy as np
 import pytest
+from imagecodecs import jpeg_decode
 from tifffile import COMPRESSION, PHOTOMETRIC, TiffFile
 
 from opentile.formats import QptiffTiler
@@ -87,6 +89,17 @@ class TestQptiffTiler:
         assert level.tiled_size.to_tuple() == (1, 1)
         assert level.tile_size == level.image_size
         assert level.pyramid_index == 4
+
+    def test_striped_level_matches_page_data(self, tiler: QptiffTiler):
+        # Arrange - the strips of the level have huffman tables of their own
+        with TiffFile(qptiff_file_path) as tiff_file:
+            expected = tiff_file.series[0].levels[4].pages[0].asarray()
+
+        # Act
+        tile = tiler.get_level(4).get_tile((0, 0))
+
+        # Assert
+        assert np.array_equal(jpeg_decode(tile), expected)
 
     def test_photometric_interpretation(self, level: LevelTiffImage):
         # Arrange
