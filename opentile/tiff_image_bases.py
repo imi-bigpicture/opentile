@@ -53,6 +53,9 @@ from opentile.tiff_image import (
 from opentile.tile_byte_ranges import TileByteRanges
 from opentile.tile_overlap import TileOverlap
 
+# The byte order of the machine, as tifffile names that of a file.
+_NATIVE_BYTE_ORDER = "<" if sys.byteorder == "little" else ">"
+
 
 class BaseTiffImage(TiffImage):
     """Base class for reading tiles from TiffPage. Should be inherited to support
@@ -486,16 +489,30 @@ class NativeTiledTiffImage(BaseTiffImage, metaclass=ABCMeta):
 
     def _prepare_tile_frame(self, frame_index: int, frame: bytes) -> bytes:
         """Make a frame just read from the page ready to serve, by prepending the
-        page's jpeg tables to the abbreviated frame when the page uses them (otherwise
-        the frame is served as read).
+        page's jpeg tables to the abbreviated frame when the page uses them, or by
+        swapping the bytes of pixels stored in the other byte order (otherwise the
+        frame is served as read).
 
         The single seam shared by `get_tile` and `get_tiles`, so that a subclass
         serving a frame the page does not store (see `SparseTiledLevelImage`) only has
         to override this to reach both.
         """
+        if self._must_swap_bytes:
+            assert self._page.dtype is not None
+            return np.frombuffer(frame, self._page.dtype).byteswap().tobytes()
         if not self._jpeg_tables:
             return frame
         return self._add_jpeg_tables(frame, self._jpeg_tables)
+
+    @cached_property
+    def _must_swap_bytes(self) -> bool:
+        """True if the tiles are stored uncompressed in the other byte order than that
+        of the machine, so their bytes are swapped to be the pixels."""
+        return (
+            self._page.compression == COMPRESSION.NONE
+            and self._page.bitspersample in (16, 32, 64)
+            and self._page.parent.byteorder != _NATIVE_BYTE_ORDER
+        )
 
     @property
     def tile_byte_ranges(self) -> Optional[TileByteRanges]:
@@ -504,6 +521,8 @@ class NativeTiledTiffImage(BaseTiffImage, metaclass=ABCMeta):
     @cached_property
     def _tile_byte_ranges(self) -> Optional[TileByteRanges]:
         """Built when first asked for."""
+        if self._must_swap_bytes:
+            return None
         minimum_length = 1
         if self._jpeg_tables:
             prefix_and_scan_offset = self._jpeg_prefix_and_scan_offset
@@ -561,8 +580,12 @@ class NativeTiledTiffImage(BaseTiffImage, metaclass=ABCMeta):
                 dtype=self.np_dtype,
             )
 
-        frame = self.get_tile(tile_position)
         frame_index = self._tile_point_to_frame_index(tile_point)
+        # The page decodes data in the byte order of the file.
+        if self._must_swap_bytes:
+            frame = self._read_frame(frame_index)
+        else:
+            frame = self.get_tile(tile_position)
         data, _, _ = self._page.decode(frame, frame_index)
         assert isinstance(data, np.ndarray)
         return data.squeeze((0, 3) if self.samples_per_pixel == 1 else 0)
@@ -1108,9 +1131,8 @@ class StripedTiffImage(BaseTiffImage):
         whole bytes per sample, in the byte order of the machine."""
         if page.bitspersample == 8:
             return True
-        native_byte_order = "<" if sys.byteorder == "little" else ">"
         return (
-            page.bitspersample % 8 == 0 and page.parent.byteorder == native_byte_order
+            page.bitspersample % 8 == 0 and page.parent.byteorder == _NATIVE_BYTE_ORDER
         )
 
 

@@ -12,10 +12,11 @@
 #    See the License for the specific language governing permissions and
 #    limitations under the License.
 
+import sys
 from hashlib import md5
 from io import BytesIO
 from pathlib import Path
-from typing import Any, Optional, cast
+from typing import Any, Literal, Optional, cast
 
 import numpy as np
 import pytest
@@ -647,6 +648,47 @@ class TestOmeTiffStripedTiler:
             assert isinstance(level, OmeTiffStripedImage)
             assert level.compression == COMPRESSION.NONE
             assert np.array_equal(tile, stored[:32, :32])
+
+
+@pytest.mark.unittest
+class TestOmeTiffTiledImage:
+    @pytest.mark.parametrize("byteorder", ["<", ">"])
+    @pytest.mark.parametrize("dtype", [np.uint16, np.float32])
+    def test_uncompressed_tiles_are_served_in_native_byte_order(
+        self, tmp_path: Path, byteorder: Literal["<", ">"], dtype: type
+    ) -> None:
+        # Arrange: two tiles, the second padded past the edge of the image
+        path = tmp_path / "tiled.ome.tiff"
+        data = (np.arange(64 * 100) * 7).reshape(64, 100).astype(dtype)
+        tifffile.imwrite(
+            path,
+            data,
+            photometric="minisblack",
+            byteorder=byteorder,
+            tile=(64, 64),
+            metadata={"axes": "YX", **PIXEL_SIZE},
+        )
+        padded = np.pad(data, ((0, 0), (0, 28)))
+        expected = [padded[:, :64], padded[:, 64:]]
+        positions = [(0, 0), (1, 0)]
+
+        with OmeTiffTiler(path, tile_size=64) as tiler:
+            level = tiler.get_level(0)
+
+            # Act
+            tiles = [level.get_tile(position) for position in positions]
+            batch = list(level.get_tiles(positions))
+            decoded = [level.get_decoded_tile(position) for position in positions]
+
+            # Assert
+            assert level.compression == COMPRESSION.NONE
+            assert tiles == [tile.tobytes() for tile in expected]
+            assert batch == tiles
+            for tile, region in zip(decoded, expected):
+                assert np.array_equal(tile, region)
+            # Only tiles that are served as stored can be read at a byte range.
+            native = "<" if sys.byteorder == "little" else ">"
+            assert (level.tile_byte_ranges is None) == (byteorder != native)
 
 
 @pytest.mark.unittest
