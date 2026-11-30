@@ -46,9 +46,11 @@ from opentile.tiler import Tiler
 
 class OmeTiffTiler(Tiler):
     """Simple tiler for OME tiff. Works with images converted with QuPath using
-    jpeg. Might report 'wrong' photometric interpretation. Does not support rgb
-    images where the colors are separated. This could maybe be supported by
-    losslessly merging the rgb components (assuming they have the same tables)."""
+    jpeg. Might report 'wrong' photometric interpretation. Rgb levels where the colors
+    are separated are supported if stored as strips, and are then decoded. Tiled ones
+    are not supported: only the tiles of the first color are served. This could maybe
+    be supported by losslessly merging the rgb components (assuming they have the same
+    tables)."""
 
     def __init__(
         self,
