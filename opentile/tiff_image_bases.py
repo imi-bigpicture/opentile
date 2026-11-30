@@ -39,6 +39,7 @@ from upath import UPath
 from opentile.exceptions import (
     NonDyadicPyramidLevelError,
     NonSupportedCompressionError,
+    UnsupportedFileError,
 )
 from opentile.file import FrameReader, OpenTileFile
 from opentile.geometry import Point, PointF, Region, Size, SizeMm
@@ -1071,7 +1072,18 @@ class StripedTiffImage(BaseTiffImage):
             TiffPage defining the page.
         file: OpenTileFile
             File to read data from.
+
+        Raises
+        ----------
+        UnsupportedFileError
+            If the samples of the page differ in bit depth.
         """
+        # tifffile gives one bit depth per sample only if they differ, e.g. RGB565.
+        if isinstance(page.bitspersample, tuple):
+            raise UnsupportedFileError(
+                f"Samples of differing bit depths {page.bitspersample} are not "
+                "supported."
+            )
         has_several_chunks = len(page.dataoffsets) > 1
         # True if the stored data can not be served as the tile, so is decoded.
         # Set before the base class init, where ArgosLabelImage reads a tile.

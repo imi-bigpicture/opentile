@@ -26,6 +26,7 @@ from PIL import Image
 from tifffile import COMPRESSION, PHOTOMETRIC
 
 from opentile import OpenTile
+from opentile.exceptions import UnsupportedFileError
 from opentile.file import OpenTileFile
 from opentile.tiff_image_bases import BaseTiffImage, StripedAssociatedImage
 from tests.filepaths import (
@@ -187,6 +188,19 @@ class TestSingleTileImages:
             assert image.compression == COMPRESSION.NONE
             assert image.tile_size == image.image_size
             assert tile == data.tobytes()
+
+    @pytest.mark.parametrize("rows_per_strip", [48, 8])
+    def test_samples_of_differing_bit_depths_raise(
+        self, tmp_path: Path, rows_per_strip: int
+    ):
+        # Arrange: the writer can not pack samples, so the tag is changed afterwards
+        path = write_page(tmp_path / "rgb565.tif", rowsperstrip=rows_per_strip)
+        with tifffile.TiffFile(path, mode="r+") as tiff:
+            tiff.pages.first.tags["BitsPerSample"].overwrite((5, 6, 5))
+
+        # Act, Assert
+        with OpenTileFile(path) as file, pytest.raises(UnsupportedFileError):
+            StripedAssociatedImage(file.tiff.pages.first, file)
 
     def test_single_uncompressed_strip_of_native_pixels_is_served_as_stored(
         self, tmp_path: Path

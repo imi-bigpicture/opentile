@@ -10,6 +10,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Changed
 
 - Overview and thumbnail images of other compressions than JPEG, LZW or uncompressed are served instead of raising `NonSupportedCompressionError`.
+- Label, overview and thumbnail images with a different bit depth per sample (e.g. RGB565) raise `UnsupportedFileError`.
 
 ### Fixed
 
