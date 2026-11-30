@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- Strip-stored OME-TIFF levels with a compression other than JPEG (e.g. LZW or DEFLATE) reported that compression although `get_tile()` serves raw pixels. They now report `COMPRESSION.NONE`.
+
 ## [0.27.0] - 2026-11-19
 
 ### Added
