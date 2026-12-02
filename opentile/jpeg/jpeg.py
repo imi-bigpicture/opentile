@@ -59,6 +59,17 @@ class JpegInfo:
     First-Order Prediction."""
 
     @property
+    def photometric_interpretation(self) -> str:
+        """DICOM photometric interpretation of the frame: `MONOCHROME2` for a
+        single component, `RGB` if the frame signals RGB, and otherwise
+        `YBR_FULL_422`, which describes YCbCr JPEG with any subsampling."""
+        if self.components == 1:
+            return "MONOCHROME2"
+        if self.rgb_signalled:
+            return "RGB"
+        return "YBR_FULL_422"
+
+    @property
     def mcu_size(self) -> Size:
         """Size in pixels of the minimum coded unit: 8 pixels per maximum sampling
         factor."""

@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- `JpegInfo.photometric_interpretation`, the DICOM photometric interpretation of a JPEG frame: `MONOCHROME2` for one component, `RGB` if the frame signals RGB, and otherwise `YBR_FULL_422`, whatever the subsampling.
+
 ### Changed
 
 - Frames of files on remote file systems other than s3, gcs, abfs and http are read through a stream of the file, instead of by opening the file for each frame. Local files are read as before.
