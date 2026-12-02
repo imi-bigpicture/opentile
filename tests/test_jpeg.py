@@ -421,6 +421,35 @@ class TestJpegInfo:
         # Act & Assert
         assert Jpeg.info(frame).rgb_signalled is expected
 
+    @pytest.mark.parametrize(
+        ["component_ids", "sampling_factors", "app14_transform", "expected"],
+        [
+            ([1], [(1, 1)], None, "MONOCHROME2"),
+            ([1, 2, 3], [(2, 2), (1, 1), (1, 1)], None, "YBR_FULL_422"),
+            ([1, 2, 3], [(2, 1), (1, 1), (1, 1)], None, "YBR_FULL_422"),
+            ([1, 2, 3], [(1, 1), (1, 1), (1, 1)], None, "YBR_FULL_422"),
+            ([1, 2, 3], [(1, 1), (1, 1), (1, 1)], 0, "RGB"),
+            ([0x52, 0x47, 0x42], [(1, 1), (1, 1), (1, 1)], None, "RGB"),
+        ],
+    )
+    def test_photometric_interpretation(
+        self,
+        component_ids: list[int],
+        sampling_factors: list[tuple[int, int]],
+        app14_transform: Optional[int],
+        expected: str,
+    ):
+        # Arrange
+        frame = _jpeg_header(
+            0xC0, component_ids, sampling_factors, app14_transform=app14_transform
+        )
+
+        # Act
+        info = Jpeg.info(frame)
+
+        # Assert
+        assert info.photometric_interpretation == expected
+
     def test_lossless_process_and_predictor(self):
         # Arrange — SOF3 lossless with first-order predictor (selection value 1)
         frame = _jpeg_header(0xC3, [1, 2, 3], [(1, 1), (1, 1), (1, 1)], sos_predictor=1)
