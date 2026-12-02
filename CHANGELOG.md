@@ -9,6 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- Frames of files on remote file systems other than s3, gcs, abfs and http are read through a stream of the file, instead of by opening the file for each frame. Local files are read as before.
 - Overview and thumbnail images of other compressions than JPEG, LZW or uncompressed are served instead of raising `NonSupportedCompressionError`.
 - Label, overview and thumbnail images with a different bit depth per sample (e.g. RGB565) raise `UnsupportedFileError`.
 - `JpegCropError` is an `OpenTileError` and a `ValueError`. A failed crop of a re-tiled level raises it instead of a plain `ValueError`.

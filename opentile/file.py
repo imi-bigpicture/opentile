@@ -22,7 +22,7 @@ from collections.abc import Iterator, Sequence
 from contextlib import contextmanager
 from pathlib import Path
 from types import TracebackType
-from typing import Any, BinaryIO, Optional, Union, cast
+from typing import Any, BinaryIO, ClassVar, Optional, Union, cast
 
 from fsspec import AbstractFileSystem
 from fsspec.core import url_to_fs
@@ -290,7 +290,25 @@ class LocalFileReader(FrameReader):
 
 
 class FsspecReader(FrameReader):
-    """Reads a remote file via the filesystem's ranged reads."""
+    """Reads a remote file via the filesystem's ranged reads.
+
+    This is only for file systems that implement `cat_file` as a ranged request. On
+    other file systems `cat_file` opens the file for each read, which is slower than
+    reading through one stream (see `StreamReader`)."""
+
+    PROTOCOLS: ClassVar[frozenset[str]] = frozenset(
+        {"s3", "s3a", "gs", "gcs", "abfs", "az", "http", "https"}
+    )
+    """Protocols of the file systems that read a range with one request: s3fs, gcsfs,
+    adlfs and the http file system of fsspec."""
+
+    @classmethod
+    def supports(cls, fs: AbstractFileSystem) -> bool:
+        """Return True if the file system is known to read a range with one request."""
+        protocols = fs.protocol
+        if isinstance(protocols, str):
+            protocols = (protocols,)
+        return any(protocol in cls.PROTOCOLS for protocol in protocols)
 
     def __init__(
         self, fs: AbstractFileSystem, path: str, prefix: bytes = b"", skip: int = 0
@@ -338,6 +356,70 @@ class FsspecReader(FrameReader):
         pass
 
 
+class StreamReader(FrameReader):
+    """Reads frames through one open stream, one read at a time.
+
+    For files on file systems where a ranged read of each frame is not known to be
+    cheap. Reads wait for each other, as they move the position of the stream."""
+
+    def __init__(
+        self,
+        stream: BinaryIO,
+        lock: Optional[threading.Lock] = None,
+        prefix: bytes = b"",
+        skip: int = 0,
+        owns_stream: bool = True,
+    ) -> None:
+        """
+        Parameters
+        ----------
+        stream: BinaryIO
+            Stream of the file to read. Must not be read by anything else, as reads
+            move its position.
+        lock: Optional[threading.Lock] = None
+            Lock held while reading. Readers of the same stream must share it.
+        prefix: bytes = b""
+            Bytes to put before every frame read.
+        skip: int = 0
+            Number of bytes at the start of every frame not to read.
+        owns_stream: bool = True
+            If closing the reader closes the stream.
+        """
+        self._stream = stream
+        self._owns_stream = owns_stream
+        self._lock = lock or threading.Lock()
+        self._prefix = prefix
+        self._skip = skip
+
+    def _read_at(self, offset: int, bytecount: int) -> bytes:
+        """Return a frame, with the stream held by the caller."""
+        self._stream.seek(offset + self._skip)
+        data = self._stream.read(bytecount - self._skip)
+        if self._prefix:
+            return self._prefix + data
+        return data
+
+    def read(self, offset: int, bytecount: int) -> bytes:
+        with self._lock:
+            return self._read_at(offset, bytecount)
+
+    def read_multiple(
+        self, offsets_bytecounts: Sequence[tuple[int, int]]
+    ) -> list[bytes]:
+        with self._lock:
+            return [
+                self._read_at(offset, bytecount)
+                for offset, bytecount in offsets_bytecounts
+            ]
+
+    def with_prefix(self, prefix: bytes, skip: int) -> "StreamReader":
+        return StreamReader(self._stream, self._lock, prefix, skip, False)
+
+    def close(self) -> None:
+        if self._owns_stream:
+            self._stream.close()
+
+
 class OpenTileFile:
     def __init__(
         self,
@@ -378,13 +460,19 @@ class OpenTileFile:
 
     def _create_frame_reader(self, fs: AbstractFileSystem, path: str) -> FrameReader:
         """Create the FrameReader for the file: a `LocalFileReader` for a plain
-        local file, or an `FsspecReader` for a remote file (or a local file
-        opened with storage options)."""
-        if isinstance(fs, LocalFileSystem) and not self._options:
-            return LocalFileReader(
-                FileHandlePool(path, get_settings().max_file_handles_per_file)
-            )
-        return FsspecReader(fs, path)
+        local file, an `FsspecReader` for a local file opened with storage options or
+        a file on a file system that reads a range with one request, or else a
+        `StreamReader` over a second stream of the file, as the first is read by
+        the TiffFile."""
+        if isinstance(fs, LocalFileSystem):
+            if not self._options:
+                return LocalFileReader(
+                    FileHandlePool(path, get_settings().max_file_handles_per_file)
+                )
+            return FsspecReader(fs, path)
+        if FsspecReader.supports(fs):
+            return FsspecReader(fs, path)
+        return StreamReader(cast(BinaryIO, fs.open(path)))
 
     @property
     def tiff(self) -> TiffFile:
