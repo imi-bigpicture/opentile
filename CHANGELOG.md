@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.28.0] - 2026-12-02
+
 ### Added
 
 - `JpegInfo.photometric_interpretation`, the DICOM photometric interpretation of a JPEG frame: `MONOCHROME2` for one component, `RGB` if the frame signals RGB, and otherwise `YBR_FULL_422`, whatever the subsampling.
@@ -16,25 +18,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Frames of files on remote file systems other than s3, gcs, abfs and http are read through a stream of the file, instead of by opening the file for each frame. Local files are read as before.
 - Overview and thumbnail images of other compressions than JPEG, LZW or uncompressed are served instead of raising `NonSupportedCompressionError`.
 - Label, overview and thumbnail images with a different bit depth per sample (e.g. RGB565) raise `UnsupportedFileError`.
-- `JpegCropError` is an `OpenTileError` and a `ValueError`. A failed crop of a re-tiled level raises it instead of a plain `ValueError`.
-- The error raised for a JPEG that lacks an expected marker is an `OpenTileError`.
+- `JpegCropError`, and the error for a JPEG that lacks an expected marker, are `OpenTileError`s. `JpegCropError` is also a `ValueError`.
 
 ### Fixed
 
-- Strip-stored OME-TIFF levels with a compression other than JPEG (e.g. LZW or DEFLATE) reported that compression although `get_tile()` serves raw pixels. They now report `COMPRESSION.NONE`.
-- `get_tile()` returned only the first strip of svs and Motic labels, and only the first strip or tile of OME-TIFF label, macro and thumbnail images stored as several. It now returns the whole image as one tile: JPEG strips are joined losslessly, and other images are returned as raw pixels, reported as `COMPRESSION.NONE`.
-- Associated images stored as several LZW strips (e.g. the Motic macro) were returned as joined strips, of which only the first could be decoded. They are now returned as raw pixels, reported as `COMPRESSION.NONE`.
-- Decoded tiles of images storing each sample in a separate plane (e.g. strip-stored planar OME-TIFF levels) held the wrong pixels. The samples are now the last axis.
-- Tiled OME-TIFF levels storing each color in a separate plane served the tiles of the first color only. Getting such a level now raises `UnsupportedFileError`.
-- Only the first strip of OME-TIFF levels stored as several JPEG strips was read. The strips are now joined losslessly and served as JPEG tiles, or, for levels storing each sample in a separate plane, decoded and served as raw pixels, reported as `COMPRESSION.NONE`. Levels served as JPEG tiles still can not be read if, padded to whole tiles, they exceed 65,500 pixels on a side or about 179 million pixels.
-- OME-TIFF levels stored as a single JPEG with separate JPEG tables could not be read.
-- Untiled JPEG OME-TIFF levels raised `ValueError` unless the resolution tags of the file were in centimeters, although the pixel size is read from the OME metadata.
-- `get_all_tiles(raw=True)` returned data that did not match the tiles for images that are not natively tiled, such as cropped Argos and Ndpi labels, re-tiled Ndpi levels (raising `IndexError` for single-frame ones) and decoded images, and tiles from the wrong position for Leica SCN labels. `raw` is now ignored for images that are not natively tiled.
+- `get_tile()` returned only the first strip of svs and Motic labels, and of OME-TIFF label, macro and thumbnail images stored as several strips. It now returns the whole image: JPEG strips are joined losslessly, and other images are returned as raw pixels, reported as `COMPRESSION.NONE`, as are strip-stored OME-TIFF levels that are not JPEG.
+- OME-TIFF levels stored as several JPEG strips were read from the first strip only, and JPEGs stored with separate JPEG tables or restart markers, such as some QPTIFF levels, were returned corrupted or could not be read. They are now read correctly, and strips that can not be joined without loss raise `JpegConcatenateError`, an `OpenTileError`. Levels served as JPEG tiles can not be read if, padded to whole tiles, they exceed 65,500 pixels on a side or about 179 million pixels.
+- Images storing each sample in a separate plane (e.g. planar OME-TIFF) gave tiles with the wrong pixels. Tiled OME-TIFF levels storing each color in a separate plane raise `UnsupportedFileError`.
+- Uncompressed images with big-endian pixels of 16 bits or wider, and bit-packed label, overview and thumbnail images, are returned as pixels in native byte order.
+- `get_all_tiles(raw=True)` returned data that did not match the tiles for images that are not natively tiled. `raw` is now ignored for them.
+- Untiled JPEG OME-TIFF levels raised `ValueError` unless the resolution tags of the file were in centimeters.
 - Closing a tiler left a handle to the file open, so that on Windows the file could not be deleted.
-- Uncompressed images with big-endian pixels of 16 bits or wider, and bit-packed label, overview and thumbnail images, were returned as stored in the file. They are now returned as pixels in native byte order. Such tiled images offer no `tile_byte_ranges`, and `get_all_tiles(raw=True)` still returns their stored tiles.
-- Overview and thumbnail images stored as a single JPEG strip with restart markers were returned corrupted. A single strip is no longer rewritten, only given the JPEG tables of the file if it uses them.
-- OME-TIFF label, macro and thumbnail images and svs and Motic labels stored as a single JPEG with separate JPEG tables were returned without the tables. They are now returned as a complete JPEG.
-- Images stored as several JPEG strips with huffman tables of their own, such as the coarsest level of some QPTIFF files, or with restart markers, were returned corrupted. They are now joined correctly, and strips that can not be joined without loss raise `JpegConcatenateError`, an `OpenTileError`.
 
 ## [0.27.0] - 2026-11-19
 
@@ -483,7 +477,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - Initial release of opentile.
 
-[Unreleased]: https://github.com/imi-bigpicture/opentile/compare/v0.27.0..HEAD
+[Unreleased]: https://github.com/imi-bigpicture/opentile/compare/v0.28.0..HEAD
+[0.28.0]: https://github.com/imi-bigpicture/opentile/compare/v0.27.0..v0.28.0
 [0.27.0]: https://github.com/imi-bigpicture/opentile/compare/v0.26.0..v0.27.0
 [0.26.0]: https://github.com/imi-bigpicture/opentile/compare/v0.25.0..v0.26.0
 [0.25.0]: https://github.com/imi-bigpicture/opentile/compare/v0.24.0..v0.25.0
