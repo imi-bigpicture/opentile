@@ -26,7 +26,7 @@ CONTENT = bytes(range(256)) * 64
 
 
 class ProtocolFileSystem(MemoryFileSystem):
-    cachable = False
+    """Memory file system whose protocol a test sets."""
 
 
 @pytest.mark.unittest
@@ -47,7 +47,7 @@ class TestFsspecReader:
         self, protocol: str | tuple[str, ...], expected: bool
     ):
         # Arrange
-        filesystem = ProtocolFileSystem()
+        filesystem = ProtocolFileSystem(skip_instance_cache=True)
         filesystem.protocol = protocol
 
         # Act
