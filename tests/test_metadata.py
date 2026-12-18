@@ -455,6 +455,65 @@ class TestNdpiMetadata:
         # Assert
         assert metadata.label_text == expected
 
+    def test_text_tags_that_are_not_text_are_none(self, decoy: Decoy) -> None:
+        # Arrange
+        # tifffile returns bytes for an ascii tag that is not valid ascii.
+        invalid = b"\xd9\x81\xff"
+        page = decoy.mock(cls=TiffPage)
+        decoy.when(page.ndpi_tags).then_return(
+            {
+                "Make": invalid,
+                "Model": invalid,
+                "Software": invalid,
+                "ScannerSerialNumber": invalid,
+                "SlideLabel": invalid,
+            }
+        )
+
+        # Act
+        metadata = NdpiMetadata(page)
+
+        # Assert
+        assert metadata.scanner_manufacturer is None
+        assert metadata.scanner_model is None
+        assert metadata.scanner_software_versions is None
+        assert metadata.scanner_serial_number is None
+        assert metadata.label_text is None
+
+    def test_magnification_and_offsets_that_are_not_numbers_are_none(
+        self, decoy: Decoy
+    ) -> None:
+        # Arrange
+        page = decoy.mock(cls=TiffPage)
+        decoy.when(page.ndpi_tags).then_return(
+            {
+                "Magnification": b"\xd9\x81\xff",
+                "XOffsetFromSlideCenter": b"\xd9\x81\xff",
+                "YOffsetFromSlideCenter": "text",
+                "ZOffsetFromSlideCenter": 12,
+            }
+        )
+
+        # Act
+        metadata = NdpiMetadata(page)
+
+        # Assert
+        assert metadata.magnification is None
+        assert metadata.properties["x_offset_from_slide_center"] is None
+        assert metadata.properties["y_offset_from_slide_center"] is None
+        assert metadata.properties["z_offset_from_slide_center"] == 12
+
+    def test_magnification_missing_is_none(self, decoy: Decoy) -> None:
+        # Arrange
+        page = decoy.mock(cls=TiffPage)
+        decoy.when(page.ndpi_tags).then_return({})
+
+        # Act
+        metadata = NdpiMetadata(page)
+
+        # Assert
+        assert metadata.magnification is None
+
 
 class TestHuronMetadata:
     @pytest.mark.parametrize(

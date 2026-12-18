@@ -752,20 +752,20 @@ class TestNdpiBarcode:
     @pytest.mark.parametrize(
         ["tags", "expected"],
         [
-            ({65468: "SR1274-908A"}, "SR1274-908A"),
-            ({65468: "SR1274-908A\x00"}, "SR1274-908A"),
-            ({65468: "\x00"}, None),
-            ({65468: "   \x00"}, None),
-            ({65468: "  padded  "}, "padded"),
+            ({"Barcode": "SR1274-908A"}, "SR1274-908A"),
+            ({"Barcode": "SR1274-908A\x00"}, "SR1274-908A"),
+            ({"Barcode": "\x00"}, None),
+            ({"Barcode": "   \x00"}, None),
+            ({"Barcode": "  padded  "}, "padded"),
             ({}, None),
-            ({65468: b"\x01\x02"}, None),
+            ({"Barcode": b"\x01\x02"}, None),
         ],
     )
     def test_barcode(self, tags: dict, expected):
         # Arrange
         page = Mock(spec=TiffPage)
-        page.ndpi_tags = {}
-        page.tags = {code: Mock(value=value) for code, value in tags.items()}
+        page.ndpi_tags = tags
+        page.tags = {}
 
         # Act
         barcode = NdpiMetadata(page).barcode

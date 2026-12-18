@@ -23,7 +23,6 @@ from opentile.metadata import Metadata
 
 
 class NdpiMetadata(Metadata):
-    BARCODE_TAG = 65468
     MATRIX = {
         # discontinued
         # https://www.hamamatsu.com/eu/en/support/discontinued-products.html
@@ -88,39 +87,39 @@ class NdpiMetadata(Metadata):
 
     @property
     def magnification(self) -> Optional[float]:
-        try:
-            return float(self._ndpi_tags["Magnification"])
-        except (AttributeError, ValueError):
+        magnification = self._get_optional_number("Magnification")
+        if magnification is None:
             return None
+        return float(magnification)
 
     @property
     def scanner_manufacturer(self) -> Optional[str]:
-        return self._ndpi_tags.get("Make")
+        return self._get_optional_text("Make")
 
     @property
     def scanner_model(self) -> Optional[str]:
-        model = self._ndpi_tags.get("Model")
-        if model:
-            product_name = self.get_product_name(str(model))
-            if product_name:
-                return f"{product_name} ({model})"
-            return model
-        return None
+        model = self._get_optional_text("Model")
+        if model is None:
+            return None
+        product_name = self.get_product_name(model)
+        if product_name:
+            return f"{product_name} ({model})"
+        return model
 
     @property
     def scanner_software_versions(self) -> Optional[list[str]]:
-        software_version = self._ndpi_tags.get("Software")
+        software_version = self._get_optional_text("Software")
         if software_version is not None:
             return [software_version]
         return None
 
     @property
     def scanner_serial_number(self) -> Optional[str]:
-        return self._ndpi_tags.get("ScannerSerialNumber")
+        return self._get_optional_text("ScannerSerialNumber")
 
     @property
     def label_text(self) -> Optional[str]:
-        return self._clean_string(self._ndpi_tags.get("SlideLabel"))
+        return self._get_optional_text("SlideLabel")
 
     @property
     def acquisition_datetime(self) -> Optional[datetime]:
@@ -129,27 +128,46 @@ class NdpiMetadata(Metadata):
             return None
         try:
             return datetime.strptime(datetime_tag.value, "%Y:%m:%d %H:%M:%S")
-        except ValueError:
+        except (TypeError, ValueError):
             return None
 
     @property
     def barcode(self) -> Optional[str]:
-        tag = self._tags.get(self.BARCODE_TAG)
-        if tag is None or not isinstance(tag.value, str):
-            return None
-        return self._clean_string(tag.value)
+        return self._get_optional_text("Barcode")
 
     @property
     def properties(self) -> dict[str, Any]:
         properties: dict[str, Any] = {
-            "x_offset_from_slide_center": self._ndpi_tags.get("XOffsetFromSlideCenter"),
-            "y_offset_from_slide_center": self._ndpi_tags.get("YOffsetFromSlideCenter"),
-            "z_offset_from_slide_center": self._ndpi_tags.get("ZOffsetFromSlideCenter"),
+            "x_offset_from_slide_center": self._get_optional_number(
+                "XOffsetFromSlideCenter"
+            ),
+            "y_offset_from_slide_center": self._get_optional_number(
+                "YOffsetFromSlideCenter"
+            ),
+            "z_offset_from_slide_center": self._get_optional_number(
+                "ZOffsetFromSlideCenter"
+            ),
         }
         comments = self._ndpi_tags.get("Comments")
         if isinstance(comments, str):
             properties.update(self._parse_comments(comments))
         return properties
+
+    def _get_optional_text(self, name: str) -> Optional[str]:
+        """Return the cleaned text of an ndpi tag, or None if the tag is absent, is
+        not text, or is empty. A text tag with bytes that are not valid ASCII is read
+        by tifffile as bytes, and is treated as absent."""
+        value = self._ndpi_tags.get(name)
+        if not isinstance(value, str):
+            return None
+        return self._clean_string(value)
+
+    def _get_optional_number(self, name: str) -> Optional[Union[int, float]]:
+        """Return the value of an ndpi tag if it is a number, otherwise None."""
+        value = self._ndpi_tags.get(name)
+        if isinstance(value, bool) or not isinstance(value, (int, float)):
+            return None
+        return value
 
     @staticmethod
     def _parse_comments(comments: str) -> dict[str, Union[str, dict[str, str]]]:
