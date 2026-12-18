@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.28.1] - 2026-12-18
+
+### Fixed
+
+- Opening an ndpi file with a text tag that is not valid ASCII, such as the slide label, raised `TypeError`. NDPI tags of an unexpected type are now read as missing.
+
 ## [0.28.0] - 2026-12-02
 
 ### Added
