@@ -43,7 +43,7 @@ from opentile.exceptions import (
 )
 from opentile.file import FrameReader, OpenTileFile
 from opentile.geometry import Point, PointF, Region, Size, SizeMm
-from opentile.jpeg import Jpeg, JpegInfo
+from opentile.jpeg import Jpeg, JpegConcatenateError, JpegInfo
 from opentile.jpeg2000 import Jpeg2000, Jpeg2000Info
 from opentile.tiff_image import (
     AssociatedTiffImage,
@@ -722,19 +722,6 @@ class ExplicitScaleLevelTiffImage(BaseTiffImage, LevelTiffImage, metaclass=ABCMe
         return self._origin_offset
 
 
-class NativeTiledAssociatedImage(NativeTiledTiffImage, AssociatedTiffImage):
-    """Natively tiled associated image (label or macro) with no defined pixel spacing,
-    served as-is."""
-
-    @property
-    def pixel_spacing(self) -> Optional[SizeMm]:
-        return None
-
-    @property
-    def supported_compressions(self) -> Optional[list[COMPRESSION]]:
-        return None
-
-
 class NativeTiledThumbnailImage(NativeTiledTiffImage, ThumbnailTiffImage):
     """Natively tiled thumbnail served as-is, scaled from the pyramid base level."""
 
@@ -1052,17 +1039,22 @@ class SparseTiledLevelImage(NativeTiledTiffImage, LevelTiffImage):
 
 
 class StripedTiffImage(BaseTiffImage):
-    """Image served as one tile, usually stored as horizontal strips (e.g. label,
+    """Image served as one tile, stored as horizontal strips or as tiles (e.g. label,
     overview and thumbnail images).
 
     `get_tile((0, 0))` returns the whole image. A single strip or tile is served as
     stored, with the jpeg tables of the page added to a jpeg that uses them. JPEG strips
-    are concatenated into a single JPEG, without loss. Other pages of several strips
-    or tiles are decoded and served as raw pixels: LZW strips, for example, can not
-    be joined, as each is an independently terminated stream, and neither can strips
-    holding one sample each. An uncompressed page is also decoded if its bytes are not
-    the pixels, being bit-packed or in the other byte order.
+    and JPEG tiles are joined into a single JPEG, without loss. Other pages of several
+    strips or tiles, and tiles that differ in sampling or quantization tables, are
+    decoded and served as raw pixels: LZW strips, for example, can not be joined, as
+    each is an independently terminated stream, and neither can strips holding one
+    sample each. An uncompressed page is also decoded if its bytes are not the pixels,
+    being bit-packed or in the other byte order.
     """
+
+    # Number of rows of stored tiles above the image, for an image that is a crop of
+    # the page.
+    _tile_row_offset = 0
 
     def __init__(self, page: TiffPage, file: OpenTileFile):
         """
@@ -1085,27 +1077,19 @@ class StripedTiffImage(BaseTiffImage):
                 "supported."
             )
         has_several_chunks = len(page.dataoffsets) > 1
+        self._is_tile_grid = page.is_tiled and has_several_chunks
         # True if the stored data can not be served as the tile, so is decoded.
         # Set before the base class init, where ArgosLabelImage reads a tile.
-        self._must_decode = (
+        self._must_decode_page = (
             has_several_chunks
-            and (
-                page.is_tiled
-                or page.compression != COMPRESSION.JPEG
-                or self._is_planar_separate(page)
-            )
+            and (page.compression != COMPRESSION.JPEG or self._is_planar_separate(page))
         ) or (
             page.compression == COMPRESSION.NONE and not self._holds_native_pixels(page)
         )
         add_rgb_colorspace_fix = (
             page.compression == COMPRESSION.JPEG and page.photometric == PHOTOMETRIC.RGB
         )
-        # A single stored tile may be larger than the image, and is served as stored.
-        # Decoded tiles are served as one tile the size of the image.
-        tile_size = None
-        if self._must_decode and page.is_tiled:
-            tile_size = Size(page.imagewidth, page.imagelength)
-        super().__init__(page, file, add_rgb_colorspace_fix, tile_size)
+        super().__init__(page, file, add_rgb_colorspace_fix)
 
     def __repr__(self) -> str:
         return f"{type(self).__name__}({self._page}, {self._file})"
@@ -1113,6 +1097,15 @@ class StripedTiffImage(BaseTiffImage):
     @property
     def supported_compressions(self) -> Optional[list[COMPRESSION]]:
         return None
+
+    @property
+    def tile_size(self) -> Size:
+        if self._is_tile_grid or (self._page.is_tiled and self._must_decode_page):
+            # A grid of tiles is served as one tile the size of the image, and so is
+            # a stored tile that is decoded.
+            return self.image_size
+        # A single stored tile may be larger than the image, and is served as stored.
+        return super().tile_size
 
     @property
     def compression(self) -> COMPRESSION:
@@ -1123,6 +1116,10 @@ class StripedTiffImage(BaseTiffImage):
     def get_tile(self, tile_position: tuple[int, int]) -> bytes:
         if tile_position != (0, 0):
             raise ValueError("Non-tiled image, expected tile_position (0, 0)")
+        if self._is_tile_grid and not self._must_decode_page:
+            concatenated = self._concatenated_tiles
+            if concatenated is not None:
+                return concatenated
         if self._must_decode:
             return self.get_decoded_tile(tile_position).tobytes()
         if self.compression != COMPRESSION.JPEG:
@@ -1136,6 +1133,29 @@ class StripedTiffImage(BaseTiffImage):
         if tile_position != (0, 0):
             raise ValueError("Non-tiled image, expected tile_position (0, 0)")
         return self._decode_page()
+
+    @property
+    def _must_decode(self) -> bool:
+        return self._must_decode_page or (
+            self._is_tile_grid and self._concatenated_tiles is None
+        )
+
+    @cached_property
+    def _concatenated_tiles(self) -> Optional[bytes]:
+        """The jpeg tiles of the image joined to one jpeg, or None if they can not be.
+        Kept, as these images are small."""
+        columns = math.ceil(self._page.imagewidth / self._page.tilewidth)
+        indices = range(self._tile_row_offset * columns, len(self._page.dataoffsets))
+        try:
+            return Jpeg.concatenate_tiles(
+                self._read_frames(indices),
+                self._page.jpegtables,
+                columns,
+                self.image_size,
+                self._add_rgb_colorspace_fix,
+            )
+        except JpegConcatenateError:
+            return None
 
     @staticmethod
     def _holds_native_pixels(page: TiffPage) -> bool:

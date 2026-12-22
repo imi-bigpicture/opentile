@@ -16,7 +16,9 @@ from datetime import datetime, timezone
 from hashlib import md5
 from pathlib import Path
 
+import numpy as np
 import pytest
+from imagecodecs import jpeg_decode
 from tifffile import PHOTOMETRIC
 
 from opentile.formats import LeicaScnTiler
@@ -159,9 +161,12 @@ class TestLeicaScnTiler:
         # Act
         overviews = tiler.overviews
 
-        # Assert
+        # Assert - the tiled macro is served as one frame
         assert len(overviews) == 1
-        assert md5(overviews[0].get_tile((0, 0))).hexdigest() is not None
+        overview = overviews[0]
+        assert overview.tile_size == overview.image_size
+        frame = jpeg_decode(overview.get_tile((0, 0)))
+        assert frame.shape[1::-1] == overview.image_size.to_tuple()
 
     def test_label_cropped_from_overview(self, tiler: LeicaScnTiler):
         # Arrange
@@ -176,19 +181,20 @@ class TestLeicaScnTiler:
         assert label.image_size.width == overview.image_size.width
         assert label.image_size.height < overview.image_size.height
         cropped_off = overview.image_size.height - label.image_size.height
-        assert cropped_off % label.tile_size.height == 0
+        assert cropped_off % 512 == 0
+        assert label.tile_size == label.image_size
 
-    def test_label_tiles_are_macro_tiles(self, tiler: LeicaScnTiler):
+    def test_label_pixels_are_macro_pixels(self, tiler: LeicaScnTiler):
         # Arrange
         overview = tiler.get_overview()
         label = tiler.get_label()
-        row_offset = overview.tiled_size.height - label.tiled_size.height
+        top = overview.image_size.height - label.image_size.height
 
         # Act
-        label_tile = label.get_tile((0, 0))
+        label_pixels = label.get_decoded_tile((0, 0))
 
-        # Assert - tiles are served unchanged from the macro (lossless crop)
-        assert label_tile == overview.get_tile((0, row_offset))
+        # Assert
+        assert np.array_equal(label_pixels, overview.get_decoded_tile((0, 0))[top:])
 
     def test_metadata_barcode(self, tiler: LeicaScnTiler):
         # Arrange

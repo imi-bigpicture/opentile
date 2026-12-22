@@ -42,7 +42,7 @@ from opentile.geometry import PointMm, Size
 from opentile.metadata import Metadata
 from opentile.tiff_format import TiffFormat
 from opentile.tiff_image import AssociatedTiffImage, LevelTiffImage, ThumbnailTiffImage
-from opentile.tiff_image_bases import NativeTiledAssociatedImage, NativeTiledLevelImage
+from opentile.tiff_image_bases import NativeTiledLevelImage, StripedAssociatedImage
 from opentile.tiler import Pyramid, Tiler
 
 
@@ -158,7 +158,7 @@ class LeicaScnTiler(Tiler):
     def _create_overview(self, page: int = 0) -> AssociatedTiffImage:
         if self._overview_series_index is None:
             raise MissingAssociatedImageError("No overview series found in this file.")
-        return NativeTiledAssociatedImage(
+        return StripedAssociatedImage(
             self._get_tiff_page(self._overview_series_index, 0, page), self._file
         )
 

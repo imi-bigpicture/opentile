@@ -17,7 +17,6 @@
 from itertools import islice
 from pathlib import Path
 
-import numpy as np
 import pytest
 
 from opentile import OpenTile
@@ -25,7 +24,6 @@ from opentile.tiff_image_bases import NativeTiledTiffImage
 from tests.filepaths import (
     argos_file_path,
     huron_file_path,
-    leica_scn_file_path,
     mikroscan_file_path,
     motic_file_path,
     ndpi_file_path,
@@ -77,25 +75,3 @@ class TestRawTiles:
 
                 # Assert
                 assert raw == list(islice(image.get_all_tiles(), 3)), image
-
-    def test_raw_tiles_are_those_stored_for_each_position(self):
-        # Arrange: the Leica label starts further down in the frames of its page
-        if not leica_scn_file_path.exists():
-            pytest.skip(f"{leica_scn_file_path} test file not found, skipping")
-        with OpenTile.open(leica_scn_file_path) as tiler:
-            label = tiler.labels[0]
-            assert isinstance(label, NativeTiledTiffImage)
-            positions = [
-                (x, y)
-                for y in range(label.tiled_size.height)
-                for x in range(label.tiled_size.width)
-            ]
-
-            # Act
-            raw_tiles = list(label.get_all_tiles(raw=True))
-
-            # Assert
-            for position, raw in zip(positions, raw_tiles, strict=True):
-                pixels, _, _ = label._page.decode(raw, 0)
-                assert isinstance(pixels, np.ndarray)
-                assert np.array_equal(pixels[0], label.get_decoded_tile(position))

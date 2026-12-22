@@ -14,26 +14,22 @@
 
 """Image implementation for Leica SCN files: the label cropped from the macro."""
 
-from typing import Optional
-
 import numpy as np
-from numpy.typing import NDArray
-from tifffile import COMPRESSION, TiffPage
+from tifffile import TiffPage
 
 from opentile.file import OpenTileFile
-from opentile.geometry import Point, Size, SizeMm
-from opentile.tiff_image import AssociatedTiffImage
-from opentile.tiff_image_bases import NativeTiledTiffImage
+from opentile.geometry import Size
+from opentile.tiff_image_bases import StripedAssociatedImage
 
 
-class LeicaScnLabelImage(NativeTiledTiffImage, AssociatedTiffImage):
+class LeicaScnLabelImage(StripedAssociatedImage):
     """Label cropped from the lower end of the tiled macro image.
 
     Leica SCN has no dedicated label image, but the macro spans the whole slide and so
     images the label at its far end. Unlike the single-frame macros of ndpi and argos,
     which can be cropped losslessly to an exact pixel column, this macro is tiled: the
-    crop is therefore aligned down to a whole tile row and the tiles are served
-    unchanged. Aligning down means the label is never clipped, at the cost of some
+    crop is therefore aligned down to a whole tile row and those tiles are joined to
+    one frame. Aligning down means the label is never clipped, at the cost of some
     slide margin above it.
     """
 
@@ -62,21 +58,6 @@ class LeicaScnLabelImage(NativeTiledTiffImage, AssociatedTiffImage):
             page.imagelength - self._tile_row_offset * page.tilelength,
         )
 
-    @property
-    def pixel_spacing(self) -> Optional[SizeMm]:
-        return None
-
-    @property
-    def supported_compressions(self) -> Optional[list[COMPRESSION]]:
-        return None
-
-    def _tile_point_to_frame_index(self, tile_point: Point) -> int:
-        """Return the frame index in the uncropped macro for a tile of the label."""
-        return (
-            tile_point.y + self._tile_row_offset
-        ) * self.tiled_size.width + tile_point.x
-
-    def _tile_frame_indices(self) -> NDArray[np.int64]:
-        return super()._tile_frame_indices() + (
-            self._tile_row_offset * self.tiled_size.width
-        )
+    def _decode_page(self) -> np.ndarray:
+        top = self._tile_row_offset * self._page.tilelength
+        return super()._decode_page()[top:]
