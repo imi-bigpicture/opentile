@@ -21,7 +21,7 @@ from typing import Any, Optional
 import numpy as np
 import pytest
 import tifffile
-from imagecodecs import jpeg_decode
+from imagecodecs import jpeg_decode, jpeg_encode
 from PIL import Image
 from tifffile import COMPRESSION, PHOTOMETRIC
 
@@ -375,29 +375,61 @@ class TestSingleTileImages:
             # Assert
             assert np.array_equal(jpeg_decode(tile), expected)
 
-    def test_several_jpeg_tiles_decoded_from_ycbcr_are_reported_as_rgb(
-        self, tmp_path: Path
-    ):
-        # Arrange: rgb data written as jpeg is stored as subsampled ycbcr
-        colour = np.full_like(np.tile(RGB, (2, 1, 1)), (200, 50, 100))
+    def test_several_jpeg_tiles_are_joined_into_one_jpeg(self, tmp_path: Path):
+        # Arrange: tiles past the right and bottom edge of the image, without chroma
+        # subsampling, as that is upsampled differently across tiles than within one
+        data = np.random.default_rng(0).integers(0, 256, (80, 72, 3), np.uint8)
         path = write_page(
-            tmp_path / "jpeg.tif", colour, compression="jpeg", tile=(32, 32)
+            tmp_path / "jpeg.tif",
+            data,
+            photometric="ycbcr",
+            subsampling=(1, 1),
+            compression="jpeg",
+            tile=(32, 32),
         )
 
         with OpenTileFile(path) as file:
             page = file.tiff.pages.first
-            assert page.photometric == PHOTOMETRIC.YCBCR
             image = StripedAssociatedImage(page, file)
 
             # Act
-            tile = np.frombuffer(image.get_tile((0, 0)), np.uint8)
+            tile = image.get_tile((0, 0))
 
-            # Assert: the pixels are rgb, close to what was written
-            error = np.abs(tile.reshape(colour.shape).astype(int) - colour)
-            assert error.max() < 4
+            # Assert: the pixels of the stored tiles, unchanged
+            assert np.array_equal(jpeg_decode(tile), page.asarray())
+            assert image.compression == COMPRESSION.JPEG
+            assert image.tiled_size.to_tuple() == (1, 1)
+            assert image.tile_size == image.image_size
+
+    def test_jpeg_tiles_that_can_not_be_joined_are_served_decoded(self, tmp_path: Path):
+        # Arrange: tiles with quantization tables of their own
+        tiles = [
+            bytes(jpeg_encode(np.full((32, 32, 3), 128, np.uint8), level=level))
+            for level in (95, 50)
+        ]
+        path = tmp_path / "jpeg.tif"
+        with tifffile.TiffWriter(path) as writer:
+            writer.write(
+                iter(tiles),
+                shape=(32, 64, 3),
+                dtype=np.uint8,
+                photometric="ycbcr",
+                subsampling=(2, 2),
+                compression="jpeg",
+                tile=(32, 32),
+            )
+
+        with OpenTileFile(path) as file:
+            page = file.tiff.pages.first
+            image = StripedAssociatedImage(page, file)
+
+            # Act
+            tile = image.get_tile((0, 0))
+
+            # Assert
             assert image.compression == COMPRESSION.NONE
             assert image.photometric_interpretation == PHOTOMETRIC.RGB
-            assert image.subsampling is None
+            assert tile == page.asarray().tobytes()
 
     @pytest.mark.parametrize("compression", [None, "lzw", "jpeg"])
     def test_planar_separate_samples_are_served_interleaved(
@@ -461,7 +493,7 @@ class TestSingleTileImages:
                 # Assert
                 if image.compression == COMPRESSION.NONE:
                     assert tile == image.get_decoded_tile((0, 0)).tobytes(), image
-                # Only jpeg strips can be joined into a compressed tile.
+                # Only jpeg strips and tiles can be joined into a compressed tile.
                 if (
                     image.tiled_size.area == 1
                     and len(image._page.dataoffsets) > 1

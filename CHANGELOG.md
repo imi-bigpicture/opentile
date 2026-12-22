@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- Label and overview images stored as several tiles (Leica SCN, and Philips and Ventana files that store them so) are served as one tile the size of the image. JPEG tiles are joined without re-encoding, other tiles are decoded and served as raw pixels.
+
 ## [0.28.1] - 2026-12-18
 
 ### Fixed
@@ -443,8 +447,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - Scripts and github actions for downloading test data.
 - Properties photometric_interpretation, subsampling, and samples_per_pixel for OpenTilePage.
-- __enter__ and __exit__ for Tiler.
-- __version__ added.
+- **enter** and **exit** for Tiler.
+- **version** added.
 
 ### Changed
 

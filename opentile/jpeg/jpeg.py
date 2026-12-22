@@ -325,6 +325,56 @@ class Jpeg:
             raise JpegConcatenateError("Concatenation of scans failed.") from exception
 
     @classmethod
+    def concatenate_tiles(
+        cls,
+        tiles: Sequence[bytes],
+        jpeg_tables: Optional[bytes],
+        columns: int,
+        image_size: Size,
+        rgb_colorspace_fix: bool = False,
+    ) -> bytes:
+        """Return frame created by joining a grid of tiles, without loss. The tiles
+        must have the same size, sampling and quantization tables.
+
+        Parameters
+        ----------
+        tiles: Sequence[bytes]
+            The tiles, row by row.
+        jpeg_tables: Optional[bytes]
+            Optional jpeg tables to insert.
+        columns: int
+            Number of tiles in a row.
+        image_size: Size
+            Size of the frame to create. The tiles past it are cropped off.
+        rgb_colorspace_fix: bool = False
+            If to apply rgb color space fix (for svs files).
+
+        Returns
+        ----------
+        bytes:
+            Joined frame in bytes.
+
+        Raises
+        ----------
+        JpegConcatenateError:
+            If the tiles can not be joined, also if one is empty or not a jpeg.
+        """
+        try:
+            frames = [
+                cls._add_jpeg_tables(tile, jpeg_tables, rgb_colorspace_fix)
+                for tile in tiles
+            ]
+            header = opentile_jpeg.header(frames[0])
+            return cls._compose(
+                frames,
+                [(index % columns, index // columns) for index in range(len(frames))],
+                Size(header.width, header.height),
+                image_size,
+            )
+        except (ValueError, opentile_jpeg.JpegError, JpegTagNotFound) as exception:
+            raise JpegConcatenateError("Concatenation of tiles failed.") from exception
+
+    @classmethod
     def _join_frames(
         cls,
         frames: list[bytes],
@@ -350,7 +400,13 @@ class Jpeg:
             cls._add_jpeg_tables(frame, jpeg_tables, rgb_colorspace_fix)
             for frame in frames
         ]
-        return cls._compose_scans(frames, scan_size, mcu, image_size)
+        content_width = (scan_size.width + mcu.width - 1) // mcu.width * mcu.width
+        return cls._compose(
+            frames,
+            [(0, row) for row in range(len(frames))],
+            Size(content_width, scan_size.height),
+            image_size,
+        )
 
     @classmethod
     def _can_splice(
@@ -399,10 +455,15 @@ class Jpeg:
         return bytes(cls._manipulate_header(spliced, image_size, restart_interval))
 
     @classmethod
-    def _compose_scans(
-        cls, frames: Sequence[bytes], scan_size: Size, mcu: Size, image_size: Size
+    def _compose(
+        cls,
+        frames: Sequence[bytes],
+        cells: Sequence[tuple[int, int]],
+        content_size: Size,
+        image_size: Size,
     ) -> bytes:
-        """Return frame composed from the DCT blocks of the complete jpeg frames."""
+        """Return frame composed from the DCT blocks of the complete jpeg frames, each
+        placed at its cell of a grid of `content_size`."""
         # The composed frame uses the quantization tables of the first frame.
         decoding_parameters = {
             tuple(
@@ -415,15 +476,14 @@ class Jpeg:
         }
         if len(decoding_parameters) > 1:
             raise JpegConcatenateError(
-                "The scans differ in width, sampling or quantization tables."
+                "The frames differ in size, sampling or quantization tables."
             )
-        content_width = (scan_size.width + mcu.width - 1) // mcu.width * mcu.width
         return next(
             iter(
                 opentile_jpeg.compose(
-                    [(frame, 0, row) for row, frame in enumerate(frames)],
-                    (content_width, scan_size.height),
-                    (image_size.width, image_size.height),
+                    [(frame, x, y) for frame, (x, y) in zip(frames, cells)],
+                    content_size.to_tuple(),
+                    image_size.to_tuple(),
                     [(0, 0)],
                 )
             )
