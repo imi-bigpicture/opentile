@@ -128,6 +128,7 @@ class TestSvsMetadata:
                 "Aperio Image|AppMag = 20|Title = univ missouri 07.15.09",
                 "univ missouri 07.15.09",
             ),
+            ("Aperio Image|AppMag = 20|Title = 0012345", "0012345"),
             ("Aperio Image|AppMag = 20", None),
         ],
     )
@@ -143,6 +144,27 @@ class TestSvsMetadata:
 
         # Assert
         assert metadata.label_text == expected
+
+    @pytest.mark.parametrize(
+        ["description", "expected"],
+        [
+            ("Aperio Image|AppMag = 20|ScanScope ID = SS1302", "SS1302"),
+            ("Aperio Image|AppMag = 20|ScanScope ID = 0123", "0123"),
+            ("Aperio Image|AppMag = 20", None),
+        ],
+    )
+    def test_scanner_serial_number(
+        self, decoy: Decoy, description: str, expected: Optional[str]
+    ) -> None:
+        # Arrange
+        page = decoy.mock(cls=TiffPage)
+        decoy.when(page.description).then_return(description)
+
+        # Act
+        metadata = SvsMetadata(page)
+
+        # Assert
+        assert metadata.scanner_serial_number == expected
 
     @pytest.mark.parametrize(
         ["description", "expected"],
@@ -208,6 +230,10 @@ class TestSvsMetadata:
         ["description", "expected"],
         [
             ("Aperio Image|AppMag = 20|Barcode = SR1274-908A", "SR1274-908A"),
+            ("Aperio Image|AppMag = 20|Barcode = 12345678", "12345678"),
+            ("Aperio Image|AppMag = 20|Barcode = 0012345", "0012345"),
+            ("Aperio Image|AppMag = 20|Barcode = 12E45", "12E45"),
+            ("Aperio Image|AppMag = 20|Barcode = ", None),
             ("Aperio Image|AppMag = 20", None),
         ],
     )
