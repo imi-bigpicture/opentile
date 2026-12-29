@@ -28,6 +28,7 @@ from opentile.metadata import Metadata
 class SvsMetadata(Metadata):
     def __init__(self, page: TiffPage):
         self._svs_metadata = svs_description_metadata(page.description)
+        self._fields = self._parse_fields(page.description)
 
     @property
     def magnification(self) -> Optional[float]:
@@ -49,7 +50,7 @@ class SvsMetadata(Metadata):
 
     @property
     def scanner_model(self) -> Optional[str]:
-        scanner_type = self._svs_metadata.get("ScannerType")
+        scanner_type = self._fields.get("ScannerType")
         if scanner_type:
             return scanner_type
         header = self._header.splitlines()[0] if self._header else ""
@@ -77,13 +78,13 @@ class SvsMetadata(Metadata):
 
     @property
     def scanner_serial_number(self) -> Optional[str]:
-        return self._svs_metadata.get("ScanScope ID")
+        return self._fields.get("ScanScope ID")
 
     @property
     def acquisition_datetime(self) -> Optional[datetime]:
         try:
-            date = SvsMetadata._extract_date(self._svs_metadata["Date"])
-            time = datetime.strptime(self._svs_metadata["Time"], r"%H:%M:%S")
+            date = SvsMetadata._extract_date(self._fields["Date"])
+            time = datetime.strptime(self._fields["Time"], r"%H:%M:%S")
             tz_info = self._get_timezone()
         except (KeyError, ValueError):
             return None
@@ -91,11 +92,11 @@ class SvsMetadata(Metadata):
 
     @property
     def label_text(self) -> Optional[str]:
-        return self._clean_string(self._svs_metadata.get("Title"))
+        return self._clean_string(self._fields.get("Title"))
 
     @property
     def barcode(self) -> Optional[str]:
-        return self._clean_string(self._svs_metadata.get("Barcode"))
+        return self._clean_string(self._fields.get("Barcode"))
 
     @property
     def mpp(self) -> float:
@@ -117,6 +118,19 @@ class SvsMetadata(Metadata):
     def _header(self) -> str:
         return self._svs_metadata.get("Header", "")
 
+    @staticmethod
+    def _parse_fields(description: str) -> dict[str, str]:
+        """Parse the ``Key = Value`` fields of the description as text.
+
+        ``svs_description_metadata`` converts values that look like numbers, which
+        for a barcode or label text loses e.g. leading zeros."""
+        fields: dict[str, str] = {}
+        for item in description.split("|")[1:]:
+            key, separator, value = item.partition("=")
+            if separator:
+                fields[key.strip()] = value.strip()
+        return fields
+
     def _get_timezone(self) -> Optional[timezone]:
         """
         Get the timezone from the SVS metadata (best effort).
@@ -125,7 +139,7 @@ class SvsMetadata(Metadata):
 
         :return: timezone object if available, otherwise None
         """
-        tz_str = self._svs_metadata.get("Time Zone")
+        tz_str = self._fields.get("Time Zone")
         if tz_str is not None:
             if not (tz_str.startswith("GMT") and tz_str[3:4] in ("+", "-")):
                 return None
