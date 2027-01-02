@@ -350,7 +350,7 @@ class TestNdpiTiler:
 
         # Act
         all_frame_crops = level._group_by_frame(
-            [(index_x, index_y) for index_x in range(8) for index_y in range(2)]
+            [Point(index_x, index_y) for index_x in range(8) for index_y in range(2)]
         )
 
         assert all_frame_crops == expected
