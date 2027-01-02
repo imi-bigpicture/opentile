@@ -15,6 +15,7 @@
 """Levels that are not tiled as served, but re-tiled by lossless jpeg cropping."""
 
 from abc import ABCMeta, abstractmethod
+from collections import Counter
 from collections.abc import Iterator, Sequence
 from functools import cached_property
 from typing import Optional
@@ -141,22 +142,48 @@ class CroppedTiledImage(BaseTiffImage, LevelTiffImage, metaclass=ABCMeta):
         return next(self.get_decoded_tiles([tile_position]))
 
     def get_tiles(self, tile_positions: Sequence[tuple[int, int]]) -> Iterator[bytes]:
-        all_frame_crops = self._group_by_frame(tile_positions)
-        return (
-            tile
-            for frame_crops, frame in self._read_crop_frames(all_frame_crops)
-            for tile in self._crop_to_tiles(frame_crops, frame).values()
-        )
+        tile_points = [Point.from_tuple(position) for position in tile_positions]
+        all_frame_crops = self._group_by_frame(tile_points)
+        return self._iterate_tiles(tile_points, all_frame_crops)
 
     def get_decoded_tiles(
         self, tile_positions: Sequence[tuple[int, int]]
     ) -> Iterator[np.ndarray]:
-        all_frame_crops = self._group_by_frame(tile_positions)
-        return (
-            jpeg_decode(tile)
-            for frame_crops, frame in self._read_crop_frames(all_frame_crops)
-            for tile in self._crop_to_tiles(frame_crops, frame).values()
-        )
+        return (jpeg_decode(tile) for tile in self.get_tiles(tile_positions))
+
+    def _iterate_tiles(
+        self,
+        tile_points: Sequence[Point],
+        all_frame_crops: Sequence[FrameCrops],
+    ) -> Iterator[bytes]:
+        """Yield a tile for each position, in the order of the positions.
+
+        Parameters
+        ----------
+        tile_points: Sequence[Point]
+            Tile positions to yield tiles for.
+        all_frame_crops: Sequence[FrameCrops]
+            The tile positions grouped by frame, in the order the frames are first
+            needed.
+
+        Returns
+        ----------
+        Iterator[bytes]
+            Iterator of tile bytes.
+        """
+        frames = self._read_crop_frames(all_frame_crops)
+        # A tile is only kept until it has been yielded for its last position.
+        remaining = Counter(tile_points)
+        tiles: dict[Point, bytes] = {}
+        for tile_point in tile_points:
+            if tile_point not in tiles:
+                frame_crops, frame = next(frames)
+                tiles.update(self._crop_to_tiles(frame_crops, frame))
+            remaining[tile_point] -= 1
+            if remaining[tile_point] == 0:
+                yield tiles.pop(tile_point)
+            else:
+                yield tiles[tile_point]
 
     def _crop_to_tiles(
         self, frame_crops: FrameCrops, frame: bytes
@@ -178,26 +205,24 @@ class CroppedTiledImage(BaseTiffImage, LevelTiffImage, metaclass=ABCMeta):
         tiles = Jpeg.crop_multiple(frame, frame_crops.crop_parameters)
         return {tile.position: tiles[i] for i, tile in enumerate(frame_crops.tiles)}
 
-    def _group_by_frame(
-        self, tile_positions: Sequence[tuple[int, int]]
-    ) -> list[FrameCrops]:
+    def _group_by_frame(self, tile_points: Sequence[Point]) -> list[FrameCrops]:
         """Group the crops of the tiles at the positions by the frame they are
         taken from.
 
         Parameters
         ----------
-        tile_positions: Sequence[Point]
-            List of position to sort.
+        tile_points: Sequence[Point]
+            Tile positions to group.
 
         Returns
         ----------
         List[FrameCrops]
-            The crops to take from each frame.
+            The crops to take from each frame, in the order the frames are first
+            needed by the tile points.
 
         """
         crops_by_frame: dict[Point, FrameCrops] = {}
-        for tile_position in tile_positions:
-            tile_point = Point.from_tuple(tile_position)
+        for tile_point in tile_points:
             if not self._check_if_tile_inside_image(tile_point):
                 raise ValueError(
                     f"Tile {tile_point} is outside tiled size {self.tiled_size}"

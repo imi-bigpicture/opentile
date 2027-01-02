@@ -17,6 +17,7 @@ from datetime import datetime
 from hashlib import md5
 from unittest.mock import Mock
 
+import numpy as np
 import pytest
 from tifffile import COMPRESSION, PHOTOMETRIC, TiffPage
 
@@ -211,6 +212,32 @@ class TestNdpiTiler:
         for tile, hash in zip(tiles, hashes):
             assert md5(tile).hexdigest() == hash
 
+    @pytest.mark.parametrize(
+        "tile_points",
+        [
+            # Tiles next to each other are cropped from the same frame.
+            [(0, 0), (0, 1), (1, 0), (1, 1)],
+            [(1, 1), (0, 0), (0, 1)],
+            [(0, 0), (0, 0), (0, 1), (0, 0)],
+        ],
+        ids=["column by column", "reversed", "repeated"],
+    )
+    def test_get_tiles_in_requested_order(
+        self, level: NdpiStripedImage, tile_points: Sequence[tuple[int, int]]
+    ):
+        # Arrange
+        expected = [level.get_tile(tile_point) for tile_point in tile_points]
+
+        # Act
+        tiles = list(level.get_tiles(tile_points))
+        decoded_tiles = list(level.get_decoded_tiles(tile_points))
+
+        # Assert
+        assert tiles == expected
+        assert len(decoded_tiles) == len(tile_points)
+        for decoded_tile, tile_point in zip(decoded_tiles, tile_points):
+            assert np.array_equal(decoded_tile, level.get_decoded_tile(tile_point))
+
     def test_create_tiles(self, level: NdpiStripedImage, tile_size: Size):
         # Arrange
         frame_crops = FrameCrops(
@@ -323,7 +350,7 @@ class TestNdpiTiler:
 
         # Act
         all_frame_crops = level._group_by_frame(
-            [(index_x, index_y) for index_x in range(8) for index_y in range(2)]
+            [Point(index_x, index_y) for index_x in range(8) for index_y in range(2)]
         )
 
         assert all_frame_crops == expected
