@@ -10,7 +10,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Fixed
 
 - Reading the barcode or label text of an svs file raised `AttributeError` if it looked like a number, e.g. `0012345`. Text fields of the svs description, including the scanner serial number, are now read as they are written.
-- `get_tiles()` and `get_decoded_tiles()` of ndpi jpeg levels and untiled jpeg OME-TIFF levels returned the tiles grouped by the frame they are cropped from, instead of in the requested order, and a position given more than once only once. They now return one tile for each position, in order, as for other levels.
+- `get_tiles()` and `get_decoded_tiles()` of ndpi jpeg and untiled jpeg OME-TIFF levels now return one tile for each position, in the requested order.
 
 ## [0.29.0] - 2026-12-22
 
