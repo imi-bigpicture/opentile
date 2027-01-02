@@ -217,7 +217,8 @@ class CroppedTiledImage(BaseTiffImage, LevelTiffImage, metaclass=ABCMeta):
         Returns
         ----------
         List[FrameCrops]
-            The crops to take from each frame.
+            The crops to take from each frame, in the order the frames are first
+            needed by the tile points.
 
         """
         crops_by_frame: dict[Point, FrameCrops] = {}
